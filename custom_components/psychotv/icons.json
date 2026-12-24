@@ -1,0 +1,22 @@
+{
+  "entity": {
+    "number": {
+      "sleep_timer": {
+        "default": "mdi:sleep"
+      }
+    },
+    "sensor": {
+      "sleep_timer_end": {
+        "default": "mdi:sleep"
+      }
+    }
+  },
+  "services": {
+    "notify": {
+      "service": "mdi:message-badge"
+    },
+    "status": {
+      "service": "mdi:label"
+    }
+  }
+}

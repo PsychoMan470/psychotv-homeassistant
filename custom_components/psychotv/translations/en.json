@@ -1,0 +1,364 @@
+{
+  "common": {
+    "on": "On",
+    "off": "Off",
+    "open": "Open",
+    "closed": "Closed",
+    "opening": "Opening",
+    "closing": "Closing",
+    "unavailable": "Unavailable",
+    "room": "room",
+    "mode_auto": "Auto",
+    "mode_cool": "Cool",
+    "mode_dry": "Dry",
+    "mode_fan_only": "Fan",
+    "mode_heat": "Heat",
+    "mode_heat_cool": "Auto",
+    "mode_off": "Off",
+    "sleep_title": "😴 The TV turns off in a minute",
+    "sleep_message": "The sleep timer is ending. To cancel: Home panel → Sleep.",
+    "sleep_no_player_title": "😴 The sleep timer ends in a minute",
+    "sleep_no_player_message": "Home Assistant can't turn this TV off yet. In Home Assistant, open Psycho TV, select Configure and choose this TV.",
+    "test_title": "✅ PsychoTV is connected",
+    "test_message": "Home Assistant can talk to this TV"
+  },
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Connect a TV",
+        "description": "On the TV, open Settings → Home Assistant. It shows a code for 5 minutes.",
+        "data": {
+          "host": "Address of the TV",
+          "code": "Code"
+        },
+        "data_description": {
+          "host": "The address of the TV on your network, for example from the network settings of the TV.",
+          "code": "The 7 characters the TV shows. Capitals, spaces and dashes don't matter."
+        }
+      },
+      "pair": {
+        "title": "Connect a TV",
+        "description": "On {name}, open Settings → Home Assistant and enter the code it shows.",
+        "data": {
+          "code": "Code"
+        },
+        "data_description": {
+          "code": "The 7 characters the TV shows. Capitals, spaces and dashes don't matter."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Connect the TV again",
+        "description": "{name} is no longer connected to Home Assistant. On the TV, open Settings → Home Assistant and enter the code it shows. To stop using the TV, remove it here instead.",
+        "data": {
+          "host": "Address of the TV",
+          "code": "Code"
+        },
+        "data_description": {
+          "host": "The address of the TV on your network, for example from the network settings of the TV.",
+          "code": "The 7 characters the TV shows. Capitals, spaces and dashes don't matter."
+        }
+      },
+      "reconfigure": {
+        "title": "Change the connection",
+        "description": "Change the address of {name}, or connect it again with a new code.",
+        "data": {
+          "host": "Address of the TV",
+          "code": "New code"
+        },
+        "data_description": {
+          "host": "The address of the TV on your network, for example from the network settings of the TV.",
+          "code": "Only needed to connect again, for example after you disconnected on the TV. Leave it empty to change the address only."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "The TV doesn't answer. Check that it is on, that the address is right, and that its Home Assistant screen is open.",
+      "code_needed": "The TV doesn't know this connection any more. Enter a new code.",
+      "invalid_code": "A code has 7 characters. Check it on the TV.",
+      "invalid_host": "This is not an address.",
+      "no_url": "Home Assistant doesn't know its own address on your network. Set the local network address under Settings → System → Network.",
+      "pairing_closed": "The TV doesn't show a code right now, or its code is used up. Open Settings → Home Assistant on the TV and use the new code.",
+      "refused": "The TV refused the address of Home Assistant. Check the local network address under Settings → System → Network.",
+      "unsupported_version": "The app on the TV and this integration don't fit together. Update both.",
+      "wrong_code": "The code is wrong. Check it on the TV, it may show a new one.",
+      "wrong_tv": "Another TV answers at this address."
+    },
+    "abort": {
+      "already_configured": "This TV is already set up. To connect it again, open its menu and select Reconfigure.",
+      "already_in_progress": "This TV is already being set up.",
+      "not_supported": "This device is not a supported TV.",
+      "pairing_closed": "The TV doesn't show a code right now.",
+      "reauth_successful": "The TV is connected again.",
+      "reconfigure_successful": "The connection was changed."
+    },
+    "create_entry": {
+      "default": "The TV is connected."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Devices on the TV",
+        "description": "Choose up to {limit} devices for the Home panel on the TV. Drag them to change the order.",
+        "data": {
+          "devices": "Devices",
+          "media_player": "This TV in Home Assistant"
+        },
+        "data_description": {
+          "devices": "The TV can control these devices, and only these.",
+          "media_player": "A media player of another integration that can turn this TV off, for example Android TV Remote. Needed for the sleep timer. Optional."
+        }
+      },
+      "names": {
+        "title": "Names and icons",
+        "description": "Optional. Without a name of its own, a device has the same name as in Home Assistant.",
+        "sections": {
+          "device_1": {
+            "name": "{device_1}",
+            "data": {
+              "name": "Name",
+              "icon": "Icon"
+            }
+          },
+          "device_2": {
+            "name": "{device_2}",
+            "data": {
+              "name": "Name",
+              "icon": "Icon"
+            }
+          },
+          "device_3": {
+            "name": "{device_3}",
+            "data": {
+              "name": "Name",
+              "icon": "Icon"
+            }
+          },
+          "device_4": {
+            "name": "{device_4}",
+            "data": {
+              "name": "Name",
+              "icon": "Icon"
+            }
+          },
+          "device_5": {
+            "name": "{device_5}",
+            "data": {
+              "name": "Name",
+              "icon": "Icon"
+            }
+          },
+          "device_6": {
+            "name": "{device_6}",
+            "data": {
+              "name": "Name",
+              "icon": "Icon"
+            }
+          },
+          "device_7": {
+            "name": "{device_7}",
+            "data": {
+              "name": "Name",
+              "icon": "Icon"
+            }
+          },
+          "device_8": {
+            "name": "{device_8}",
+            "data": {
+              "name": "Name",
+              "icon": "Icon"
+            }
+          },
+          "device_9": {
+            "name": "{device_9}",
+            "data": {
+              "name": "Name",
+              "icon": "Icon"
+            }
+          },
+          "device_10": {
+            "name": "{device_10}",
+            "data": {
+              "name": "Name",
+              "icon": "Icon"
+            }
+          },
+          "device_11": {
+            "name": "{device_11}",
+            "data": {
+              "name": "Name",
+              "icon": "Icon"
+            }
+          },
+          "device_12": {
+            "name": "{device_12}",
+            "data": {
+              "name": "Name",
+              "icon": "Icon"
+            }
+          }
+        }
+      }
+    },
+    "error": {
+      "too_many_devices": "Choose at most 12 devices."
+    }
+  },
+  "selector": {
+    "icon": {
+      "options": {
+        "auto": "Automatic",
+        "climate": "Climate",
+        "switch": "Switch",
+        "light": "Light",
+        "cover": "Blinds",
+        "info": "Information",
+        "lamp": "Lamp",
+        "pc": "Computer",
+        "tv": "TV",
+        "fan": "Fan",
+        "plug": "Plug",
+        "door": "Door",
+        "boiler": "Water heater",
+        "thermometer": "Thermometer"
+      }
+    },
+    "level": {
+      "options": {
+        "ok": "Normal",
+        "warn": "Warning",
+        "alert": "Alert"
+      }
+    },
+    "actions": {
+      "fields": {
+        "id": {
+          "name": "ID",
+          "description": "What your automation gets when the button is pressed."
+        },
+        "label": {
+          "name": "Text on the button"
+        }
+      }
+    }
+  },
+  "entity": {
+    "notify": {
+      "card": {
+        "name": "Notification"
+      }
+    },
+    "number": {
+      "sleep_timer": {
+        "name": "Sleep timer"
+      }
+    },
+    "sensor": {
+      "sleep_timer_end": {
+        "name": "Sleep timer end"
+      }
+    }
+  },
+  "exceptions": {
+    "cannot_connect": {
+      "message": "{name} doesn't answer."
+    },
+    "disconnected": {
+      "message": "The TV was disconnected. Connect it again with a new code, or remove it."
+    },
+    "empty_card": {
+      "message": "A notification needs a title or a message."
+    },
+    "no_url": {
+      "message": "Home Assistant doesn't know its own address on your network. Set the local network address under Settings → System → Network."
+    },
+    "not_paired": {
+      "message": "{name} is not connected to Home Assistant any more. Connect it again with a new code."
+    },
+    "nothing_playing": {
+      "message": "Nothing is playing on {name}."
+    },
+    "overlay": {
+      "message": "{name} may not show notifications over other apps. Allow it in the settings of the TV."
+    },
+    "picture_address": {
+      "message": "The address of the picture has to start with http, https or /local/, without a password, and must not point to the TV itself."
+    },
+    "picture_not_usable": {
+      "message": "{entity} has no picture the TV can show."
+    },
+    "refused": {
+      "message": "{name} refused the request."
+    },
+    "too_many_chips": {
+      "message": "{name} already shows {limit} status texts. Remove one first, by sending its ID without a text."
+    }
+  },
+  "services": {
+    "notify": {
+      "name": "Show notification",
+      "description": "Shows a notification on the TV, over any app. Nothing happens when the TV is off.",
+      "fields": {
+        "device_id": {
+          "name": "TV",
+          "description": "The TVs to show it on."
+        },
+        "title": {
+          "name": "Title",
+          "description": "At most 120 characters."
+        },
+        "message": {
+          "name": "Message",
+          "description": "At most 500 characters."
+        },
+        "image_entity": {
+          "name": "Camera or image",
+          "description": "The TV gets a snapshot of this moment."
+        },
+        "image": {
+          "name": "Address of a picture",
+          "description": "Instead of a camera or image. The TV fetches it itself, so it must open without a login. A path that starts with /local/ works too."
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "How long it stays on the screen."
+        },
+        "speak": {
+          "name": "Read aloud",
+          "description": "The TV reads the notification aloud, if that is turned on in its settings."
+        },
+        "speak_text": {
+          "name": "Text to read aloud",
+          "description": "Read this instead of the notification."
+        },
+        "actions": {
+          "name": "Buttons",
+          "description": "Up to two buttons. A press fires the event psychotv_action with the ID."
+        }
+      }
+    },
+    "status": {
+      "name": "Set status text",
+      "description": "Shows a short text in the top bar of the TV, until you remove it. At most 4.",
+      "fields": {
+        "device_id": {
+          "name": "TV",
+          "description": "The TVs to show it on."
+        },
+        "id": {
+          "name": "ID",
+          "description": "Your own name for this text. Use it again to change or remove the text."
+        },
+        "text": {
+          "name": "Text",
+          "description": "At most 40 characters. Leave it empty to remove it."
+        },
+        "level": {
+          "name": "Level",
+          "description": "Changes the color."
+        }
+      }
+    }
+  }
+}
