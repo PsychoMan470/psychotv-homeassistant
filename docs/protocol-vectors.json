@@ -1,0 +1,83 @@
+{
+  "note": "Example values only; never use these keys.",
+  "pairing": {
+    "id": "00112233445566778899aabbccddeeff",
+    "session": "ffeeddccbbaa99887766554433221100",
+    "code_typed": "ACD-34 67",
+    "code": "acd3467",
+    "ha_private": "357c8e231b088ee7e026645f57c4266d139ad5363ac0b91f34eabd394ffe1fc8",
+    "tv_private": "4aae6dd417ae0c6791b01af51f66fcad258fc515594b70503d3aed4383ac3ab4",
+    "ha_pub": "BCvuXPDZCrWlJ/nY/fhlIPAGA5BdyUJPs4dX4Gzy1DjfMz+sSvLu1YluhF0c3kRgVR/l+5kBgkrRfOZdtOT3s9w=",
+    "tv_pub": "BMKgzqs8epY4Rj8Qw6sWIGYM9LKVvRR99oXjuNSd5MwQt3GcpmSOlnstV1tNRQg5kzEhXFbvBjpP68t4v133+FU=",
+    "transcript": "53bdad3aaf83e774ab6cb8ec3bed7f820bbdb0d08c56731ebe87f98faa3711ea",
+    "shared_secret": "1d69488c6a512b4a99cda13b0c7b814e0a4cc1234ecf689a6d1bee3cfe5f2a35",
+    "pbkdf2": "8c54fa9f1d1371ad33ee4cb66f8993b09f39ac3660939daf3505b476aabdf3f7",
+    "root": "b844b53ef9d1b63db6890bb39da50582aac4407f98506c110ac69fc841904887",
+    "key_ha": "234b8c0734e6f5e46819eab999fbd7673b1322e363dae0a6733f228cafdc1c39",
+    "key_tv": "0f6408441f2d6bef82dee69e5935b40dab9e37b4ee71b5890a4f5e2d8947433e"
+  },
+  "requests": [
+    {
+      "by": "ha",
+      "method": "GET",
+      "target": "/v1/hello",
+      "time": 1766620800,
+      "nonce": "00000000000000000000000000000001",
+      "body": "",
+      "signature": "eb027081f8ee2d81c9db0efdcd1838a1b857100dd5779b27e8d912b3cd434a54"
+    },
+    {
+      "by": "ha",
+      "method": "POST",
+      "target": "/v1/pair/finish?session=ffeeddccbbaa99887766554433221100",
+      "time": 1766620801,
+      "nonce": "00000000000000000000000000000002",
+      "body": "{\"ha_name\": \"Home\", \"ha_url\": \"http://192.0.2.10:8123\", \"webhook_id\": \"abababababababababababababababababababababababababababababababab\"}",
+      "signature": "4dd86565e9ae0f33fb8de5bb09c8a4c039a2086fd37502ddda7fa25ff63ef340"
+    },
+    {
+      "by": "ha",
+      "method": "POST",
+      "target": "/notify",
+      "time": 1766620802,
+      "nonce": "00000000000000000000000000000003",
+      "body": "{\"title\": \"דלת נפתחה\", \"message\": \"Front door 🚪\"}",
+      "signature": "c2191a68d8fa345708290b9c9afbab7329c56b7c405388438cd80a116ae58699"
+    },
+    {
+      "by": "tv",
+      "method": "POST",
+      "target": "/api/webhook/abababababababababababababababababababababababababababababababab",
+      "time": 1766620803,
+      "nonce": "00000000000000000000000000000004",
+      "body": "{\"type\":\"command\",\"cmd\":\"toggle\",\"id\":\"lamp\"}",
+      "signature": "40482390091b63ef8fe8e92782ac5f5a9813cbc769acebd2645c17ad97651505"
+    }
+  ],
+  "responses": [
+    {
+      "by": "tv",
+      "status": 200,
+      "time": 1766620800,
+      "request_nonce": "00000000000000000000000000000001",
+      "body": "{\"ok\":true}",
+      "signature": "e24713f4f1283fcb1881664acb598869b48b9b2fd24a84e874911291208284ce"
+    },
+    {
+      "by": "tv",
+      "status": 401,
+      "time": 1766600000,
+      "request_nonce": "00000000000000000000000000000003",
+      "body": "{\"error\":\"time\"}",
+      "signature": "2f0f7edcb91aec2e4e43b232af79799c4486c3fd629696aa18310424bc094948"
+    },
+    {
+      "by": "ha",
+      "status": 200,
+      "time": 1766620803,
+      "request_nonce": "00000000000000000000000000000004",
+      "body": "{\"ok\":true}",
+      "signature": "77d4c72129d67534d6b3ca86887cb121464714b8c0bd5d9fdd1f2ce8bbc0353c"
+    }
+  ]
+}
