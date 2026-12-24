@@ -11,7 +11,11 @@ import time
 from typing import Any
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
-from homeassistant.components.climate import HVACMode
+from homeassistant.components.climate import (
+    ATTR_TARGET_TEMP_HIGH,
+    ATTR_TARGET_TEMP_LOW,
+    HVACMode,
+)
 from homeassistant.components.cover import CoverState
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
@@ -68,6 +72,8 @@ _JOIN_SECONDS = 0.5
 
 _ATTR_CURRENT_POSITION = "current_position"
 _ATTR_CURRENT_TEMPERATURE = "current_temperature"
+
+_RANGE = (ATTR_TARGET_TEMP_LOW, ATTR_TARGET_TEMP_HIGH)
 
 _OPENINGS = {
     BinarySensorDeviceClass.DOOR,
@@ -146,11 +152,21 @@ def _number(value: object) -> float | None:
     return None
 
 
+def is_temperature_range(state: State) -> bool:
+    """Tell if a climate device keeps the temperature between two others."""
+    return state.attributes.get(ATTR_TEMPERATURE) is None and all(
+        _number(state.attributes.get(key)) is not None for key in _RANGE
+    )
+
+
 def _climate_text(state: State, texts: Mapping[str, str]) -> str:
     """Return for example "Cool · 24° · room 26°"."""
     parts = [texts.get(f"mode_{state.state}", state.state)]
     if (target := _number(state.attributes.get(ATTR_TEMPERATURE))) is not None:
         parts.append(f"{target:g}°")
+    elif is_temperature_range(state):
+        low, high = (state.attributes[key] for key in _RANGE)
+        parts.append(f"{low:g}–{high:g}°")
     if (
         current := _number(state.attributes.get(_ATTR_CURRENT_TEMPERATURE))
     ) is not None:
@@ -272,8 +288,6 @@ class HomePanel:
         self._everything = False
         self._was_awake = False
         self._last_panel: dict[str, Any] | None = None
-        # Chips the TV may still show, although they were removed.
-        self._removed_chips: set[str] = set()
         self._sending = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
 
@@ -329,10 +343,9 @@ class HomePanel:
             if chip_id not in chips and len(chips) >= MAX_CHIPS:
                 raise TooManyChips
             chips[chip_id] = Chip(text=text, level=level)
-            self._removed_chips.discard(chip_id)
-        else:
-            chips.pop(chip_id, None)
-            self._removed_chips.add(chip_id)
+            self._store.removed_chips.discard(chip_id)
+        elif chips.pop(chip_id, None):
+            self._store.removed_chips.add(chip_id)
         self._store.async_schedule_save()
         if not self._coordinator.awake:
             return
@@ -394,7 +407,11 @@ class HomePanel:
                 async with self._sending:
                     await self._async_send_panel(everything)
                     if everything:
-                        for chip_id in {*self._store.chips, *self._removed_chips}:
+                        # The removed ones first, they make room for the others.
+                        for chip_id in (
+                            *self._store.removed_chips,
+                            *self._store.chips,
+                        ):
                             await self._async_send_chip(chip_id)
             except PsychoTvError as err:
                 self._last_panel = None
@@ -422,5 +439,6 @@ class HomePanel:
         """Send one chip as it is now."""
         chip = self._store.chips.get(chip_id) or Chip(text="", level="ok")
         await self._coordinator.async_send("POST", "/status", {"id": chip_id, **chip})
-        if chip_id not in self._store.chips:
-            self._removed_chips.discard(chip_id)
+        if chip_id not in self._store.chips and chip_id in self._store.removed_chips:
+            self._store.removed_chips.remove(chip_id)
+            self._store.async_schedule_save()

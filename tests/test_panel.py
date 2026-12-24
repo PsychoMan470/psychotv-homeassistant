@@ -30,6 +30,12 @@ ITEMS: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = [
         {"temperature": None},
         {"kind": "climate", "on": False, "text": "Off"},
     ),
+    (
+        "climate.a",
+        "heat_cool",
+        {"temperature": None, "target_temp_low": 18, "target_temp_high": 21.5},
+        {"kind": "climate", "on": True, "text": "Auto · 18–21.5°"},
+    ),
     ("climate.a", "eco", {}, {"kind": "climate", "on": True, "text": "eco"}),
     ("climate.a", "unavailable", {}, {"kind": "climate", "text": "Unavailable"}),
     (
@@ -431,6 +437,59 @@ async def test_chips(
     await hass.config_entries.async_reload(entry.entry_id)
     await settle()
     assert tv.chips == expected
+
+
+async def test_chips_removed_in_standby(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle, web: Any
+) -> None:
+    """A removed chip makes room first, also after a restart in between."""
+    entry = await set_up()
+    for chip_id in "abcd":
+        await entry.runtime_data.panel.async_set_chip(chip_id, chip_id, "ok")
+    tv.screen_on = False
+    await tv.play(web, "idle")
+    for chip_id in "ab":
+        await entry.runtime_data.panel.async_set_chip(chip_id, "", "ok")
+    for chip_id in "ef":
+        await entry.runtime_data.panel.async_set_chip(chip_id, chip_id, "ok")
+    await hass.config_entries.async_reload(entry.entry_id)
+    await settle()
+    assert sorted(tv.chips) == ["a", "b", "c", "d"]
+    tv.screen_on = True
+    await tv.play(web, "idle")
+    await settle()
+    assert sorted(tv.chips) == ["c", "d", "e", "f"]
+    assert entry.runtime_data.store.removed_chips == set()
+
+
+async def test_chip_on_two_tvs(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle
+) -> None:
+    """A TV without room doesn't keep the chip from the other one."""
+    entry = await set_up()
+    other = MockConfigEntry(
+        domain="psychotv",
+        title="Bedroom TV",
+        unique_id="f" * 32,
+        data={**entry.data, "host": "127.0.0.2", "webhook_id": "cd" * 32},
+    )
+    other.add_to_hass(hass)
+    await hass.config_entries.async_setup(other.entry_id)
+    await settle()
+    for chip_id in "abcd":
+        await entry.runtime_data.panel.async_set_chip(chip_id, chip_id, "ok")
+    devices = [
+        dr.async_entries_for_config_entry(dr.async_get(hass), entry_id)[0].id
+        for entry_id in (entry.entry_id, other.entry_id)
+    ]
+    with pytest.raises(ServiceValidationError, match="Living room TV already shows"):
+        await hass.services.async_call(
+            "psychotv",
+            "status",
+            {"device_id": devices, "id": "washer", "text": "Done"},
+            blocking=True,
+        )
+    assert list(other.runtime_data.store.chips) == ["washer"]
 
 
 async def test_remove(

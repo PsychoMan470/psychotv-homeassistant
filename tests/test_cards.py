@@ -161,6 +161,18 @@ async def test_picture_addresses_that_are_refused(
     assert tv.bodies("/notify") == []
 
 
+async def test_picture_on_the_tv_itself(
+    hass: HomeAssistant, tv: SimulatedTv, notify: Notify
+) -> None:
+    """The TV is not sent to its own server by its address on the network either."""
+    (entry,) = hass.config_entries.async_entries("psychotv")
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, "host": "192.0.2.20"}
+    )
+    with pytest.raises(ServiceValidationError, match="address of the picture"):
+        await notify(message="x", image="http://192.0.2.20:8765/v1/hello")
+
+
 async def test_local_picture(
     hass: HomeAssistant, tv: SimulatedTv, notify: Notify
 ) -> None:
@@ -243,19 +255,26 @@ async def test_only_a_few_pictures_are_kept(
 
 @pytest.mark.parametrize(
     "picture",
-    [Image("image/svg+xml", b"<svg/>"), Image("image/png", b"x" * 9_000_000)],
-    ids=["type", "size"],
+    [
+        Image("image/svg+xml", b"<svg/>"),
+        Image("image/png", b"x" * 9_000_000),
+        HomeAssistantError("Camera is off"),
+    ],
+    ids=["type", "size", "error"],
 )
 async def test_pictures_that_can_not_be_used(
-    tv: SimulatedTv, notify: Notify, picture: Image
+    tv: SimulatedTv,
+    notify: Notify,
+    caplog: pytest.LogCaptureFixture,
+    picture: Image | Exception,
 ) -> None:
-    """Only pictures, and not too large."""
-    with (
-        patch("homeassistant.components.camera.async_get_image", return_value=picture),
-        pytest.raises(HomeAssistantError, match=r"camera\.door has no picture"),
+    """The card is shown without a picture that is wrong, too large or missing."""
+    with patch(
+        "homeassistant.components.camera.async_get_image", side_effect=[picture]
     ):
         await notify(message="x", image_entity="camera.door")
-    assert tv.bodies("/notify") == []
+    assert tv.bodies("/notify") == [{"title": "", "message": "x", "duration": 10}]
+    assert "The card is shown without its picture" in caplog.text
 
 
 async def test_user_who_may_not_see_the_camera(

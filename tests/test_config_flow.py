@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
+from custom_components.psychotv.client import Pairing, async_start_pairing
 from custom_components.psychotv.const import DOMAIN
 from homeassistant.config_entries import (
     SOURCE_IGNORE,
@@ -182,6 +183,28 @@ async def test_forged_finish_is_not_saved(hass: HomeAssistant, tv: SimulatedTv) 
     result = await answer(hass, await start(hass), host=HOST, code=code)
     assert result["errors"] == {"base": "cannot_connect"}
     assert not hass.config_entries.async_entries(DOMAIN)
+
+
+@pytest.mark.parametrize("gone", ["sessions", "screen"])
+async def test_screen_closed_halfway(
+    hass: HomeAssistant, tv: SimulatedTv, gone: str
+) -> None:
+    """The user is asked for a new code, not to check the address."""
+    code = tv.open_pairing()
+    start_pairing = async_start_pairing
+
+    async def _start_then_close(*args: Any) -> Pairing:
+        pairing = await start_pairing(*args)
+        if gone == "screen":
+            tv.close_pairing()
+        tv.sessions.clear()
+        return pairing
+
+    with patch(
+        "custom_components.psychotv.config_flow.async_start_pairing", _start_then_close
+    ):
+        result = await answer(hass, await start(hass), host=HOST, code=code)
+    assert result["errors"] == {"base": "pairing_closed"}
 
 
 async def test_wrong_tv(hass: HomeAssistant, tv: SimulatedTv) -> None:

@@ -47,6 +47,15 @@ class CannotConnect(PsychoTvError):
     """The TV did not answer, or something else answered."""
 
 
+class NotSigned(CannotConnect):
+    """The answer has no signature of this TV, so what it says may be made up."""
+
+    def __init__(self, status: int) -> None:
+        """Remember the status."""
+        super().__init__("The answer is not signed by this TV")
+        self.status = status
+
+
 class NotPaired(PsychoTvError):
     """The TV does not know this connection."""
 
@@ -245,7 +254,7 @@ class PsychoTvClient:
             return answer
         if answer.status == HTTPStatus.UNAUTHORIZED and answer.signature is None:
             raise NotPaired
-        raise CannotConnect("The answer is not signed by this TV")
+        raise NotSigned(answer.status)
 
     @staticmethod
     def _error(answer: _Answer) -> str:
@@ -310,8 +319,8 @@ class Pairing:
             raise CannotConnect("The TV took too long") from err
         except NotPaired as err:
             raise WrongCode from err
-        except Refused as err:
-            if err.status == HTTPStatus.NOT_FOUND:
+        except (NotSigned, Refused) as err:
+            if err.status in (HTTPStatus.FORBIDDEN, HTTPStatus.NOT_FOUND):
                 raise PairingClosed from err
             raise
         return keys

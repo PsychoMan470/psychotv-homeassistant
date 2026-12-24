@@ -21,7 +21,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .cards import translated_error
 from .client import MAX_ART_BYTES, PsychoTvError
-from .const import CONF_MEDIA_PLAYER
+from .const import CONF_HA_URL, CONF_MEDIA_PLAYER
 from .coordinator import Playing, PsychoTvConfigEntry, PsychoTvCoordinator
 from .entity import PsychoTvEntity
 
@@ -47,11 +47,11 @@ async def async_setup_entry(
     )
 
 
-def _usable_image(address: str) -> str | None:
+def _usable_image(address: str, own_url: str) -> str | None:
     """Return the address when Home Assistant may fetch it.
 
-    Any app on the TV can choose this address, so it never leads to Home Assistant's
-    own machine.
+    Any app on the TV can choose this address, so the known addresses of Home
+    Assistant's own machine are refused. A name that leads there is not noticed.
     """
     try:
         url = URL(address)
@@ -60,7 +60,7 @@ def _usable_image(address: str) -> str | None:
     if url.scheme not in ("http", "https") or not url.host:
         return None
     host = url.host.rstrip(".")
-    if host == "localhost" or host.endswith(".localhost"):
+    if host in ("localhost", URL(own_url).host) or host.endswith(".localhost"):
         return None
     try:
         ip = ip_address(host)
@@ -185,7 +185,9 @@ class PsychoTvMediaPlayer(PsychoTvEntity, MediaPlayerEntity):
     @override
     def media_image_url(self) -> str | None:
         """Return the address of the cover, when it is not on the TV."""
-        return _usable_image(self._playing.image)
+        return _usable_image(
+            self._playing.image, self.coordinator.config_entry.data[CONF_HA_URL]
+        )
 
     @property
     @override

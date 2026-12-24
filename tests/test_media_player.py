@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 from pytest_homeassistant.common import async_mock_service
 
+from custom_components.psychotv.client import CannotConnect
 from homeassistant.components.media_player import MediaPlayerEntityFeature as Feature
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceNotSupported
@@ -131,6 +132,7 @@ async def test_cover_from_the_tv(
         ("http://[::1]/", False),
         ("http://169.254.169.254/x", False),
         ("http://localhost/x", False),
+        ("http://192.0.2.10:8123/api/", False),
         ("file:///etc/passwd", False),
         ("http://[bad", False),
         ("", False),
@@ -189,6 +191,38 @@ async def test_controls(
     await tv.stop()
     with pytest.raises(HomeAssistantError, match="doesn't answer"):
         await _call("media_play")
+
+
+async def test_no_answer_for_a_moment(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, web: Any, settle: Settle
+) -> None:
+    """What is paused is still there after the TV didn't answer for a moment."""
+    entry = await set_up()
+    coordinator = entry.runtime_data.coordinator
+
+    async def _go_away_and_come_back(minutes: int) -> str:
+        await tv.stop()
+        with pytest.raises(CannotConnect):
+            await coordinator.async_send("GET", "/art.jpg")
+        await tv.start(tv.port)
+        now = hass.loop.time() + minutes * 60
+        with patch.object(hass.loop, "time", return_value=now):
+            await coordinator.async_refresh()
+        await settle()
+        state = hass.states.get(PLAYER)
+        assert state
+        return state.state
+
+    # The TV repeats what is playing. Without that it has stopped.
+    await tv.play(web, "playing", title="A film")
+    assert await _go_away_and_come_back(1) == "playing"
+    assert await _go_away_and_come_back(5) == "idle"
+    # It doesn't repeat what is paused.
+    await tv.play(web, "paused", title="A film")
+    assert await _go_away_and_come_back(30) == "paused"
+    state = hass.states.get(PLAYER)
+    assert state
+    assert state.attributes["media_title"] == "A film"
 
 
 async def test_screen_off(

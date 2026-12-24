@@ -7,7 +7,11 @@ from typing import Any
 
 from freezegun.api import FrozenDateTimeFactory
 import pytest
-from pytest_homeassistant.common import async_capture_events, async_mock_service
+from pytest_homeassistant.common import (
+    async_capture_events,
+    async_fire_time_changed,
+    async_mock_service,
+)
 
 from homeassistant.components.climate import ClimateEntityFeature
 from homeassistant.core import HomeAssistant, ServiceCall
@@ -98,6 +102,27 @@ async def test_repeated_and_old(
     assert (await tv.post(web, BODY, future)).body == {"error": "repeat"}
     await settle()
     assert len(toggles) == 1
+
+
+async def test_repeated_after_a_power_cut(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    web: Any,
+    toggles: list[ServiceCall],
+    freezer: FrozenDateTimeFactory,
+    hass_storage: dict[str, Any],
+) -> None:
+    """Commands are remembered on the disk soon, not only at a normal stop."""
+    entry = await set_up(("lamp", "light.lamp"))
+    headers = tv.sign_message(BODY)
+    await tv.post(web, BODY, headers)
+    freezer.tick(2)
+    async_fire_time_changed(hass)
+    await settle()
+    stored = hass_storage[f"psychotv.{entry.entry_id}"]["data"]
+    assert headers["X-PsychoTV-Nonce"] in stored["nonces"]
 
 
 async def test_tv_with_a_wrong_clock(
@@ -205,6 +230,7 @@ CLIMATE = {
         ({"cmd": "temp", "id": "ac", "delta": True}, None, {}),
         ({"cmd": "temp", "id": "ac"}, None, {}),
         ({"cmd": "temp", "id": "ac_only_on_off", "delta": 1}, None, {}),
+        ({"cmd": "temp", "id": "range", "delta": 1}, None, {}),
         ({"cmd": "bright", "id": "lamp", "delta": 20}, None, {}),
         ({"cmd": "bright", "id": "dimmer", "delta": 0}, None, {}),
         ({"cmd": "bright", "id": "boiler", "delta": 20}, None, {}),
@@ -235,6 +261,15 @@ async def test_commands(
     states: dict[str, tuple[str, dict[str, Any]]] = {
         "climate.ac": ("cool", CLIMATE),
         "climate.ac_without_target": ("off", {**CLIMATE, "temperature": None}),
+        "climate.range": (
+            "heat_cool",
+            {
+                **CLIMATE,
+                "temperature": None,
+                "target_temp_low": 18,
+                "target_temp_high": 21,
+            },
+        ),
         "climate.ac_only_on_off": ("cool", {"min_temp": 16, "max_temp": 30}),
         "light.dimmer": ("on", {"supported_color_modes": ["brightness"]}),
         "light.lamp": ("on", {"supported_color_modes": ["onoff"]}),
@@ -269,7 +304,12 @@ async def test_commands(
         *[
             (entity_id.split(".")[1], entity_id)
             for entity_id in states
-            if entity_id != "light.secret"
+            # Not chosen, and one of the others to keep it at 12 devices.
+            if entity_id
+            not in (
+                "light.secret",
+                "fan.fan" if command.get("id") == "range" else "climate.range",
+            )
         ],
         ("gone", "switch.gone"),
     )

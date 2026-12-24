@@ -93,6 +93,9 @@ def async_register_webhook(hass: HomeAssistant, entry: PsychoTvConfigEntry) -> N
             message = json_loads(body)
             if not isinstance(message, dict):
                 raise ValueError("Not an object")  # noqa: TRY004, TRY301
+            if message.get("type") == "command":
+                # A recorded command must not work again after a power cut either.
+                entry.runtime_data.store.async_schedule_save()
             _async_dispatch(hass, entry, message)
         except ValueError:
             return _answer(HTTPStatus.BAD_REQUEST, {"error": "body"})

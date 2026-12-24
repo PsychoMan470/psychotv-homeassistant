@@ -38,7 +38,7 @@ Both have to be on the same home network. The TV must be able to open Home Assis
 
 Open **Settings → Devices & services → Psycho TV** and select **Configure** on the TV.
 
-- **Devices:** up to 12, in the order you put them. Climate, light, switch, fan, cover and helper switches can be controlled. Sensors and binary sensors are only shown.
+- **Devices:** up to 12, in the order you put them. Climate, light, switch, fan, cover and helper switches can be controlled. Sensors and binary sensors are only shown. So is the temperature of a thermostat that keeps it between two values: the TV can turn it on and off, but not change the range.
 - **This TV in Home Assistant:** optional. A media player of another integration that can turn this TV off, for example [Android TV Remote](https://www.home-assistant.io/integrations/androidtv_remote/). The launcher can't turn off a TV by itself, so without it the sleep timer only shows its message, and the media player has no button to turn the TV off.
 - **Names and icons:** on the next page, for each device.
 
@@ -70,7 +70,7 @@ It is easiest to make this in the automation editor, where you choose the TV fro
 | --- | --- |
 | `device_id` | The TV, or a list of TVs. |
 | `title`, `message` | At least one of them. Longer than 120 and 500 characters is cut. |
-| `image_entity` | A camera or an image. The TV gets a snapshot of this moment. |
+| `image_entity` | A camera or an image. The TV gets a snapshot of this moment. If there is none, the notification is shown without it. |
 | `image` | Or the address of a picture. See below. |
 | `duration` | 3 to 120 seconds, 10 if you don't say. |
 | `speak` | Read the notification aloud. Reading aloud also has to be on in the settings of the TV. |

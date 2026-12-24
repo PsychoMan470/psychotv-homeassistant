@@ -3,13 +3,14 @@
 from collections.abc import Callable
 from enum import StrEnum
 from ipaddress import ip_address
+import logging
 from typing import Any
 
 import probatio
 from yarl import URL
 
 from homeassistant.auth.permissions.const import POLICY_READ
-from homeassistant.const import ATTR_DEVICE_ID, CONF_ID
+from homeassistant.const import ATTR_DEVICE_ID, CONF_HOST, CONF_ID
 from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import (
     HomeAssistantError,
@@ -26,6 +27,8 @@ from .coordinator import PsychoTvConfigEntry
 from .helpers import async_get_local_url, text_length
 from .panel import TooManyChips
 from .pictures import async_add_picture
+
+_LOGGER = logging.getLogger(__name__)
 
 ATTR_ACTIONS = "actions"
 ATTR_DURATION = "duration"
@@ -139,7 +142,7 @@ async def _async_notify(call: ServiceCall) -> None:
         for entry in entries
         if entry.runtime_data.coordinator.data.screen_on is not False
     ]
-    picture = await _async_get_picture(call) if wanted else None
+    picture = await _async_get_picture(call, wanted) if wanted else None
     errors: list[HomeAssistantError] = []
     for entry in entries:
         try:
@@ -163,42 +166,55 @@ async def _async_status(call: ServiceCall) -> None:
     """Show, change or remove a chip on one or more TVs."""
     entries = _async_get_entries(call)
     data = call.data
+    errors: list[HomeAssistantError] = []
     for entry in entries:
         name = entry.runtime_data.coordinator.data.name
         try:
             await entry.runtime_data.panel.async_set_chip(
                 data[CONF_ID], data[ATTR_TEXT], data[ATTR_LEVEL]
             )
-        except TooManyChips as err:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN,
-                translation_key="too_many_chips",
-                translation_placeholders={"name": name, "limit": str(MAX_CHIPS)},
-            ) from err
+        except TooManyChips:
+            errors.append(
+                ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="too_many_chips",
+                    translation_placeholders={"name": name, "limit": str(MAX_CHIPS)},
+                )
+            )
         except PsychoTvError as err:
-            raise translated_error(err, name) from err
+            errors.append(translated_error(err, name))
+    if errors:
+        raise errors[0]
 
 
-async def _async_get_picture(call: ServiceCall) -> str | None:
-    """Return an address of the picture that the TV can fetch by itself."""
+async def _async_get_picture(
+    call: ServiceCall, entries: list[PsychoTvConfigEntry]
+) -> str | None:
+    """Return an address of the picture that the TVs can fetch by themselves."""
     if entity_id := call.data.get(ATTR_IMAGE_ENTITY):
         await _async_check_may_see(call, entity_id)
-        path = await async_add_picture(call.hass, entity_id)
-        return f"{_base_url(call.hass)}{path}"
+        base_url = _base_url(call.hass)
+        try:
+            return f"{base_url}{await async_add_picture(call.hass, entity_id)}"
+        except HomeAssistantError as err:
+            # "Someone is at the door" is worth showing, also without the picture.
+            _LOGGER.warning("The card is shown without its picture: %s", err)
+            return None
 
     address: str = call.data.get(ATTR_IMAGE, "").strip()
     if not address:
         return None
     if address.startswith(_LOCAL_PATH):
         address = f"{_base_url(call.hass)}{address}"
-    if not _is_usable_address(address):
+    tv_hosts = {entry.data[CONF_HOST] for entry in entries}
+    if not _is_usable_address(address, tv_hosts):
         raise ServiceValidationError(
             translation_domain=DOMAIN, translation_key="picture_address"
         )
     return address
 
 
-def _is_usable_address(address: str) -> bool:
+def _is_usable_address(address: str, tv_hosts: set[str]) -> bool:
     """Check where the TV is sent to fetch a picture.
 
     Only web addresses, and not the TV itself. A name and a password in the address
@@ -213,6 +229,7 @@ def _is_usable_address(address: str) -> bool:
     if (
         url.scheme not in ("http", "https")
         or not url.host
+        or url.host in tv_hosts
         or url.user is not None
         or url.password is not None
         or url.host.rstrip(".") == "localhost"

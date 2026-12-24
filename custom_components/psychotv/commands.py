@@ -38,7 +38,14 @@ from .client import PsychoTvError
 from .const import DOMAIN, EVENT_ACTION, MAX_ID
 from .coordinator import PsychoTvConfigEntry, PsychoTvCoordinator
 from .helpers import async_get_texts
-from .panel import HomePanel, Kind, PanelDevice, device_kind, is_available
+from .panel import (
+    HomePanel,
+    Kind,
+    PanelDevice,
+    device_kind,
+    is_available,
+    is_temperature_range,
+)
 from .sleep_timer import SleepTimer
 
 _LOGGER = logging.getLogger(__name__)
@@ -188,6 +195,9 @@ class CommandRunner:
             attributes.get(ATTR_SUPPORTED_FEATURES, 0)
             & ClimateEntityFeature.TARGET_TEMPERATURE
         ):
+            return False
+        if is_temperature_range(state):
+            # One button can't say which of the two temperatures it means.
             return False
         now = self._hass.loop.time()
         target = _number(attributes.get(ATTR_TEMPERATURE))

@@ -197,6 +197,7 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
         )
         self.data = TvData(name=entry.title)
         self._last_contact: float | None = None
+        self._last_playing: float | None = None
         self._last_question: float | None = None
         self._not_paired = False
         self._refused_address: tuple[str, str] | None = None
@@ -288,7 +289,7 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
             ValueError: If the message can't be read.
         """
         playing = _parse_playing(message, self.data.playing, dt_util.utcnow())
-        self._last_contact = self.hass.loop.time()
+        self._last_contact = self._last_playing = self.hass.loop.time()
         data = replace(self.data, playing=playing)
         if isinstance(message.get("screen_on"), bool):
             data = replace(data, screen_on=message["screen_on"])
@@ -333,8 +334,16 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
     def _online(self, hello: Hello) -> TvData:
         """Return the data after the TV said how it is doing."""
         self._last_contact = self.hass.loop.time()
+        playing = self.data.playing
+        if playing.state != "paused" and (
+            self._last_playing is None
+            or self._last_contact - self._last_playing > _SILENCE.total_seconds()
+        ):
+            # The TV repeats what is playing every minute. It must have stopped.
+            playing = Playing()
         data = replace(
             self.data,
+            playing=playing,
             name=hello.name or self.data.name,
             app_version=hello.app_version or None,
             screen_on=hello.screen_on,
@@ -355,7 +364,8 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
         """Return the data of a TV that doesn't answer."""
         if self.data.online:
             _LOGGER.debug("The TV doesn't answer any more")
-        return replace(self.data, online=False, playing=Playing())
+        # The TV doesn't repeat what is paused, so that is kept.
+        return replace(self.data, online=False)
 
     @callback
     def _async_update_device(self, data: TvData) -> None:

@@ -38,6 +38,8 @@ class PsychoTvStore:
             hass, _VERSION, f"{DOMAIN}.{entry_id}", private=True
         )
         self.chips: dict[str, Chip] = {}
+        # Chips the TV may still show, although they were removed.
+        self.removed_chips: set[str] = set()
         self.nonces = NonceMemory()
         self.sleep: StoredSleep | None = None
 
@@ -46,6 +48,7 @@ class PsychoTvStore:
         if (data := await self._store.async_load()) is None:
             return
         self.chips = data["chips"]
+        self.removed_chips = set(data["removed_chips"])
         self.nonces = NonceMemory(data["nonces"])
         if sleep := data["sleep"]:
             self.sleep = StoredSleep(**sleep)
@@ -68,6 +71,7 @@ class PsychoTvStore:
         return {
             "chips": dict(self.chips),
             "nonces": self.nonces.as_dict(),
+            "removed_chips": sorted(self.removed_chips),
             "sleep": self.sleep
             and {
                 "ends_at": self.sleep.ends_at,
