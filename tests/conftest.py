@@ -11,7 +11,6 @@ from pytest_homeassistant.typing import ClientSessionGenerator
 
 from custom_components.psychotv.const import DOMAIN
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.translation import async_load_integrations
 from homeassistant.setup import async_setup_component
 
 from .simulated_tv import SimulatedTv
@@ -86,9 +85,7 @@ def set_up(hass: HomeAssistant, paired_entry: MockConfigEntry, settle: Settle) -
     ) -> MockConfigEntry:
         assert await async_setup_component(hass, "homeassistant", {})
         assert await async_setup_component(hass, "http", {})
-        # They bring their own texts for the states.
         assert await async_setup_component(hass, "binary_sensor", {})
-        await async_load_integrations(hass, {"binary_sensor"})
         paired_entry.add_to_hass(hass)
         hass.config_entries.async_update_entry(
             paired_entry,

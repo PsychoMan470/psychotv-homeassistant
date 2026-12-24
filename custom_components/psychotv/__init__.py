@@ -88,6 +88,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: PsychoTvConfigEntry) -> 
     )
 
     async def _async_config_changed(_event: Event) -> None:
+        # The language and the time zone change the texts.
+        panel.async_schedule()
         if coordinator.data.online:
             await coordinator.async_tell_address()
 

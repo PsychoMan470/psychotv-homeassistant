@@ -46,7 +46,10 @@ from homeassistant.helpers.event import (
     async_track_state_change_event,
     async_track_time_interval,
 )
-from homeassistant.helpers.translation import async_translate_state
+from homeassistant.helpers.translation import (
+    async_load_integrations,
+    async_translate_state,
+)
 from homeassistant.util import dt as dt_util
 
 from .client import PsychoTvError, Refused
@@ -159,18 +162,28 @@ def is_temperature_range(state: State) -> bool:
     )
 
 
+def _left_to_right(value: str) -> str:
+    """Keep a value like "-5°" or a range in its order between Hebrew words."""
+    return f"\N{LEFT-TO-RIGHT ISOLATE}{value}\N{POP DIRECTIONAL ISOLATE}"
+
+
+def _degrees(value: float) -> str:
+    """Return a temperature. Only a minus sign can move in a Hebrew text."""
+    return _left_to_right(f"{value:g}°") if value < 0 else f"{value:g}°"
+
+
 def _climate_text(state: State, texts: Mapping[str, str]) -> str:
     """Return for example "Cool · 24° · room 26°"."""
     parts = [texts.get(f"mode_{state.state}", state.state)]
     if (target := _number(state.attributes.get(ATTR_TEMPERATURE))) is not None:
-        parts.append(f"{target:g}°")
+        parts.append(_degrees(target))
     elif is_temperature_range(state):
         low, high = (state.attributes[key] for key in _RANGE)
-        parts.append(f"{low:g}–{high:g}°")
+        parts.append(_left_to_right(f"{low:g}–{high:g}°"))
     if (
         current := _number(state.attributes.get(_ATTR_CURRENT_TEMPERATURE))
     ) is not None:
-        parts.append(f"{texts['room']} {current:g}°")
+        parts.append(f"{texts['room']} {_degrees(current)}")
     return " · ".join(parts)
 
 
@@ -420,6 +433,7 @@ class HomePanel:
     async def _async_send_panel(self, everything: bool) -> None:
         """Send the panel, unless the TV has it already."""
         texts = await async_get_texts(self._hass)
+        await self._async_load_state_texts()
         ends_at = self._sleep_timer.ends_at
         panel = {
             "items": [
@@ -434,6 +448,22 @@ class HomePanel:
             "POST", "/home", {**panel, "clock": int(time.time())}
         )
         self._last_panel = panel
+
+    async def _async_load_state_texts(self) -> None:
+        """Load the texts for the states of sensors.
+
+        Home Assistant loads them too, but after the language was changed the panel
+        can be faster than that.
+        """
+        registry = er.async_get(self._hass)
+        integrations: set[str] = set()
+        for device in self.devices.values():
+            domain = split_entity_id(device.entity_id)[0]
+            if domain in (Platform.BINARY_SENSOR, Platform.SENSOR):
+                integrations.add(domain)
+                if entry := registry.async_get(device.entity_id):
+                    integrations.add(entry.platform)
+        await async_load_integrations(self._hass, integrations)
 
     async def _async_send_chip(self, chip_id: str) -> None:
         """Send one chip as it is now."""

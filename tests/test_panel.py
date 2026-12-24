@@ -34,7 +34,13 @@ ITEMS: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = [
         "climate.a",
         "heat_cool",
         {"temperature": None, "target_temp_low": 18, "target_temp_high": 21.5},
-        {"kind": "climate", "on": True, "text": "Auto · 18–21.5°"},
+        {"kind": "climate", "on": True, "text": "Auto · \u206618–21.5°\u2069"},
+    ),
+    (
+        "climate.a",
+        "heat",
+        {"temperature": 5, "current_temperature": -3.5},
+        {"kind": "climate", "on": True, "text": "Heat · 5° · room \u2066-3.5°\u2069"},
     ),
     ("climate.a", "eco", {}, {"kind": "climate", "on": True, "text": "eco"}),
     ("climate.a", "unavailable", {}, {"kind": "climate", "text": "Unavailable"}),
@@ -133,6 +139,19 @@ async def test_items(
         {"id": "a", "name": "Thing", "on": False, "level": "ok", **item}
     ]
     assert tv.panel["sleep"] == {"ends_at": 0}
+
+
+async def test_other_language(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle
+) -> None:
+    """The texts change with the language, without waiting for a device to change."""
+    hass.states.async_set("binary_sensor.a", "off", {"device_class": "moisture"})
+    await set_up(("a", "binary_sensor.a"))
+    assert tv.panel
+    assert tv.panel["items"][0]["text"] == "Dry"
+    await hass.config.async_update(language="he")
+    await settle()
+    assert tv.panel["items"][0]["text"] == "יבש"
 
 
 async def test_hebrew(hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp) -> None:
