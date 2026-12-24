@@ -1,0 +1,247 @@
+"""The actions of the Psycho TV integration."""
+
+from collections.abc import Callable
+from enum import StrEnum
+from ipaddress import ip_address
+from typing import Any
+
+import probatio
+from yarl import URL
+
+from homeassistant.auth.permissions.const import POLICY_READ
+from homeassistant.const import ATTR_DEVICE_ID, CONF_ID
+from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.exceptions import (
+    HomeAssistantError,
+    ServiceValidationError,
+    Unauthorized,
+)
+from homeassistant.helpers import config_validation as cv, service
+from homeassistant.helpers.network import NoURLAvailableError
+
+from .cards import DEFAULT_DURATION, async_send_card, translated_error
+from .client import PsychoTvError
+from .const import DOMAIN, LEVELS, MAX_CARD_BUTTONS, MAX_CHIPS, MAX_ID, MAX_LABEL
+from .coordinator import PsychoTvConfigEntry
+from .helpers import async_get_local_url, text_length
+from .panel import TooManyChips
+from .pictures import async_add_picture
+
+ATTR_ACTIONS = "actions"
+ATTR_DURATION = "duration"
+ATTR_IMAGE = "image"
+ATTR_IMAGE_ENTITY = "image_entity"
+ATTR_LABEL = "label"
+ATTR_LEVEL = "level"
+ATTR_MESSAGE = "message"
+ATTR_SPEAK = "speak"
+ATTR_SPEAK_TEXT = "speak_text"
+ATTR_TEXT = "text"
+ATTR_TITLE = "title"
+
+_LOCAL_PATH = "/local/"
+_MAX_ADDRESS = 2000
+
+
+class PsychoTvService(StrEnum):
+    """The names of the actions."""
+
+    NOTIFY = "notify"
+    STATUS = "status"
+
+
+def _short_text(limit: int) -> Callable[[Any], str]:
+    """Return a validator for a text that must not be empty or too long."""
+
+    def _validate(value: Any) -> str:
+        text = cv.string(value).strip()
+        if not 1 <= text_length(text) <= limit:
+            raise probatio.Invalid(f"must have 1 to {limit} characters")
+        return text
+
+    return _validate
+
+
+_TARGET = {
+    probatio.Required(ATTR_DEVICE_ID): probatio.All(
+        probatio.EnsureList(), [cv.string], probatio.Length(min=1)
+    )
+}
+
+NOTIFY_SCHEMA = probatio.Schema(
+    {
+        **_TARGET,
+        probatio.Optional(ATTR_TITLE, default=""): cv.string,
+        probatio.Optional(ATTR_MESSAGE, default=""): cv.string,
+        probatio.Exclusive(ATTR_IMAGE, "picture"): cv.string,
+        probatio.Exclusive(ATTR_IMAGE_ENTITY, "picture"): cv.entity_domain(
+            ["camera", "image"]
+        ),
+        probatio.Optional(ATTR_DURATION, default=DEFAULT_DURATION): probatio.All(
+            probatio.Coerce(int), probatio.Range(min=3, max=120)
+        ),
+        # A text is accepted too, as in the package file from before this integration.
+        probatio.Optional(ATTR_SPEAK, default=False): probatio.Any(bool, cv.string),
+        probatio.Optional(ATTR_SPEAK_TEXT, default=""): cv.string,
+        probatio.Optional(ATTR_ACTIONS, default=list): probatio.All(
+            probatio.EnsureList(),
+            [
+                {
+                    probatio.Required(CONF_ID): _short_text(MAX_ID),
+                    probatio.Required(ATTR_LABEL): _short_text(MAX_LABEL),
+                }
+            ],
+            probatio.Length(max=MAX_CARD_BUTTONS),
+        ),
+    }
+)
+
+STATUS_SCHEMA = probatio.Schema(
+    {
+        **_TARGET,
+        probatio.Required(CONF_ID): _short_text(MAX_ID),
+        probatio.Optional(ATTR_TEXT, default=""): cv.string,
+        probatio.Optional(ATTR_LEVEL, default="ok"): probatio.In(LEVELS),
+    }
+)
+
+
+@callback
+def async_setup_services(hass: HomeAssistant) -> None:
+    """Register the actions."""
+    hass.services.async_register(
+        DOMAIN, PsychoTvService.NOTIFY, _async_notify, schema=NOTIFY_SCHEMA
+    )
+    hass.services.async_register(
+        DOMAIN, PsychoTvService.STATUS, _async_status, schema=STATUS_SCHEMA
+    )
+
+
+@callback
+def _async_get_entries(call: ServiceCall) -> list[PsychoTvConfigEntry]:
+    """Return the entries of the TVs, all of them or an error."""
+    entries: dict[str, PsychoTvConfigEntry] = {}
+    for device_id in call.data[ATTR_DEVICE_ID]:
+        _, entry = service.async_get_device_and_config_entry(
+            call.hass, DOMAIN, device_id
+        )
+        entries[entry.entry_id] = entry
+    return list(entries.values())
+
+
+async def _async_notify(call: ServiceCall) -> None:
+    """Show a card on one or more TVs."""
+    entries = _async_get_entries(call)
+    data = call.data
+    # Nothing is asked of the camera when no TV can show the picture.
+    wanted = [
+        entry
+        for entry in entries
+        if entry.runtime_data.coordinator.data.screen_on is not False
+    ]
+    picture = await _async_get_picture(call) if wanted else None
+    errors: list[HomeAssistantError] = []
+    for entry in entries:
+        try:
+            await async_send_card(
+                entry.runtime_data.coordinator,
+                title=data[ATTR_TITLE],
+                message=data[ATTR_MESSAGE],
+                image=picture,
+                duration=data[ATTR_DURATION],
+                speak=data[ATTR_SPEAK_TEXT].strip() or data[ATTR_SPEAK],
+                actions=data[ATTR_ACTIONS],
+            )
+        except HomeAssistantError as err:
+            # One TV that says no doesn't keep the card from the others.
+            errors.append(err)
+    if errors:
+        raise errors[0]
+
+
+async def _async_status(call: ServiceCall) -> None:
+    """Show, change or remove a chip on one or more TVs."""
+    entries = _async_get_entries(call)
+    data = call.data
+    for entry in entries:
+        name = entry.runtime_data.coordinator.data.name
+        try:
+            await entry.runtime_data.panel.async_set_chip(
+                data[CONF_ID], data[ATTR_TEXT], data[ATTR_LEVEL]
+            )
+        except TooManyChips as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="too_many_chips",
+                translation_placeholders={"name": name, "limit": str(MAX_CHIPS)},
+            ) from err
+        except PsychoTvError as err:
+            raise translated_error(err, name) from err
+
+
+async def _async_get_picture(call: ServiceCall) -> str | None:
+    """Return an address of the picture that the TV can fetch by itself."""
+    if entity_id := call.data.get(ATTR_IMAGE_ENTITY):
+        await _async_check_may_see(call, entity_id)
+        path = await async_add_picture(call.hass, entity_id)
+        return f"{_base_url(call.hass)}{path}"
+
+    address: str = call.data.get(ATTR_IMAGE, "").strip()
+    if not address:
+        return None
+    if address.startswith(_LOCAL_PATH):
+        address = f"{_base_url(call.hass)}{address}"
+    if not _is_usable_address(address):
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="picture_address"
+        )
+    return address
+
+
+def _is_usable_address(address: str) -> bool:
+    """Check where the TV is sent to fetch a picture.
+
+    Only web addresses, and not the TV itself. A name and a password in the address
+    would go over the network for everyone to read.
+    """
+    if len(address) > _MAX_ADDRESS:
+        return False
+    try:
+        url = URL(address)
+    except ValueError:
+        return False
+    if (
+        url.scheme not in ("http", "https")
+        or not url.host
+        or url.user is not None
+        or url.password is not None
+        or url.host.rstrip(".") == "localhost"
+        or url.host.rstrip(".").endswith(".localhost")
+    ):
+        return False
+    try:
+        ip = ip_address(url.host)
+    except ValueError:
+        return True
+    return not (ip.is_loopback or ip.is_unspecified or ip.is_multicast)
+
+
+async def _async_check_may_see(call: ServiceCall, entity_id: str) -> None:
+    """Check that the user who calls the action may see the camera."""
+    if call.context.user_id is None:
+        return
+    user = await call.hass.auth.async_get_user(call.context.user_id)
+    if user is None or not user.permissions.check_entity(entity_id, POLICY_READ):
+        raise Unauthorized(
+            context=call.context, entity_id=entity_id, permission=POLICY_READ
+        )
+
+
+def _base_url(hass: HomeAssistant) -> str:
+    """Return the address of Home Assistant for the TV."""
+    try:
+        return async_get_local_url(hass)
+    except NoURLAvailableError as err:
+        raise HomeAssistantError(
+            translation_domain=DOMAIN, translation_key="no_url"
+        ) from err

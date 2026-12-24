@@ -1,0 +1,87 @@
+notify:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: psychotv
+          multiple: true
+    title:
+      example: "Front door"
+      selector:
+        text:
+    message:
+      example: "Someone is at the door"
+      selector:
+        text:
+          multiline: true
+    image_entity:
+      example: "camera.front_door"
+      selector:
+        entity:
+          domain:
+            - camera
+            - image
+    image:
+      example: "/local/door.jpg"
+      selector:
+        text:
+    duration:
+      default: 10
+      selector:
+        number:
+          min: 3
+          max: 120
+          unit_of_measurement: s
+          mode: box
+    speak:
+      default: false
+      selector:
+        boolean:
+    speak_text:
+      example: "Someone is at the door"
+      selector:
+        text:
+    actions:
+      example: '[{"id": "open_gate", "label": "Open the gate"}]'
+      selector:
+        object:
+          multiple: true
+          label_field: label
+          description_field: id
+          translation_key: actions
+          fields:
+            id:
+              required: true
+              selector:
+                text:
+            label:
+              required: true
+              selector:
+                text:
+status:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: psychotv
+          multiple: true
+    id:
+      required: true
+      example: "washer"
+      selector:
+        text:
+    text:
+      example: "Washer is done"
+      selector:
+        text:
+    level:
+      default: ok
+      selector:
+        select:
+          translation_key: level
+          options:
+            - ok
+            - warn
+            - alert
