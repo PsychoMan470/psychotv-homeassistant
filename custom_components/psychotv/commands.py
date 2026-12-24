@@ -6,11 +6,15 @@ import math
 from typing import Any
 
 from homeassistant.components.climate import (
+    ATTR_HVAC_MODE,
+    ATTR_HVAC_MODES,
     ATTR_MAX_TEMP,
     ATTR_MIN_TEMP,
     DOMAIN as CLIMATE_DOMAIN,
+    SERVICE_SET_HVAC_MODE,
     SERVICE_SET_TEMPERATURE,
     ClimateEntityFeature,
+    HVACMode,
 )
 from homeassistant.components.cover import DOMAIN as COVER_DOMAIN
 from homeassistant.components.light import (
@@ -47,6 +51,7 @@ from .panel import (
     is_temperature_range,
 )
 from .sleep_timer import SleepTimer
+from .storage import PsychoTvStore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,8 +90,10 @@ class CommandRunner:
         coordinator: PsychoTvCoordinator,
         panel: HomePanel,
         sleep_timer: SleepTimer,
+        store: PsychoTvStore,
     ) -> None:
         """Set up the runner."""
+        self._store = store
         self._hass = hass
         self._entry = entry
         self._coordinator = coordinator
@@ -162,6 +169,20 @@ class CommandRunner:
 
         kind = device_kind(device.entity_id, state)
         match message["cmd"]:
+            case "toggle" if (
+                kind is Kind.CLIMATE
+                and state.state == HVACMode.OFF
+                and (mode := self._store.modes.get(device.id))
+                in state.attributes.get(ATTR_HVAC_MODES, ())
+            ):
+                # On its own, Home Assistant can choose heating in summer.
+                await self._async_call(
+                    CLIMATE_DOMAIN,
+                    SERVICE_SET_HVAC_MODE,
+                    device,
+                    {ATTR_HVAC_MODE: mode},
+                )
+                return True
             case "toggle" if kind is not Kind.INFO:
                 await self._async_call(state.domain, SERVICE_TOGGLE, device)
                 return True

@@ -356,6 +356,35 @@ async def test_quick_presses(
     assert [call.data["temperature"] for call in calls] == [25, 26, 27]
 
 
+async def test_climate_comes_back_as_it_was(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle, web: Any
+) -> None:
+    """An air conditioner that was cooling doesn't come back heating."""
+    modes = {"hvac_modes": ["off", "heat", "cool", "dry"]}
+    hass.states.async_set("climate.ac", "heat", modes)
+    entry = await set_up(("ac", "climate.ac"))
+    toggles = async_mock_service(hass, "climate", "toggle")
+    calls = async_mock_service(hass, "climate", "set_hvac_mode")
+    hass.states.async_set("climate.ac", "cool", modes)
+    await settle()
+    await tv.command(web, "toggle", id="ac")
+    await settle()
+    assert len(toggles) == 1
+
+    # Also after it was away and Home Assistant restarted.
+    hass.states.async_set("climate.ac", "unavailable", modes)
+    hass.states.async_set("climate.ac", "off", modes)
+    await hass.config_entries.async_reload(entry.entry_id)
+    await tv.command(web, "toggle", id="ac")
+    await settle()
+    assert [call.data["hvac_mode"] for call in calls] == ["cool"]
+    # A mode it doesn't have any more is left to Home Assistant.
+    hass.states.async_set("climate.ac", "off", {"hvac_modes": ["off", "heat"]})
+    await tv.command(web, "toggle", id="ac")
+    await settle()
+    assert (len(calls), len(toggles)) == (1, 2)
+
+
 async def test_device_that_fails(
     hass: HomeAssistant,
     tv: SimulatedTv,

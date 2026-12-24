@@ -332,6 +332,7 @@ class HomePanel:
             self._coordinator.async_add_listener(self._async_tv_changed)
         )
         entry.async_on_unload(self._sleep_timer.async_add_listener(self.async_schedule))
+        self._async_remember_modes()
         self._async_tv_changed()
 
     @callback
@@ -373,7 +374,24 @@ class HomePanel:
     @callback
     def _async_device_changed(self, _event: Event[EventStateChangedData]) -> None:
         """A chosen device changed."""
+        self._async_remember_modes()
         self.async_schedule()
+
+    @callback
+    def _async_remember_modes(self) -> None:
+        """Remember how climate devices are on, to turn them on like that again."""
+        modes = self._store.modes
+        for device in self.devices.values():
+            if split_entity_id(device.entity_id)[0] != Platform.CLIMATE:
+                continue
+            state = self._hass.states.get(device.entity_id)
+            if (
+                state is not None
+                and is_available(state)
+                and state.state not in (HVACMode.OFF, modes.get(device.id))
+            ):
+                modes[device.id] = state.state
+                self._store.async_schedule_save()
 
     @callback
     def _async_repeat(self, _now: datetime) -> None:

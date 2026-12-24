@@ -30,7 +30,7 @@ class StoredSleep:
 
 
 class PsychoTvStore:
-    """The chips, the sleep timer and the nonces of one TV."""
+    """The chips, the modes, the sleep timer and the nonces of one TV."""
 
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         """Set up the store. Nothing is read yet."""
@@ -40,6 +40,8 @@ class PsychoTvStore:
         self.chips: dict[str, Chip] = {}
         # Chips the TV may still show, although they were removed.
         self.removed_chips: set[str] = set()
+        # The last mode of each climate device that was on, by its id on the panel.
+        self.modes: dict[str, str] = {}
         self.nonces = NonceMemory()
         self.sleep: StoredSleep | None = None
 
@@ -49,6 +51,7 @@ class PsychoTvStore:
             return
         self.chips = data["chips"]
         self.removed_chips = set(data["removed_chips"])
+        self.modes = data.get("modes", {})
         self.nonces = NonceMemory(data["nonces"])
         if sleep := data["sleep"]:
             self.sleep = StoredSleep(**sleep)
@@ -70,6 +73,7 @@ class PsychoTvStore:
         """Return what is saved."""
         return {
             "chips": dict(self.chips),
+            "modes": dict(self.modes),
             "nonces": self.nonces.as_dict(),
             "removed_chips": sorted(self.removed_chips),
             "sleep": self.sleep

@@ -59,7 +59,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: PsychoTvConfigEntry) -> 
     )
     panel = HomePanel(hass, entry, coordinator, store, sleep_timer)
     entry.runtime_data = PsychoTvRuntime(
-        commands=CommandRunner(hass, entry, coordinator, panel, sleep_timer),
+        commands=CommandRunner(hass, entry, coordinator, panel, sleep_timer, store),
         coordinator=coordinator,
         panel=panel,
         sleep_timer=sleep_timer,
