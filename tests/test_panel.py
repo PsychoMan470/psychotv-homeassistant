@@ -1,0 +1,507 @@
+"""The Home panel, the chips and following the TV."""
+
+import asyncio
+from datetime import timedelta
+from typing import Any
+from unittest.mock import patch
+
+from freezegun.api import FrozenDateTimeFactory
+import pytest
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
+
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+from .conftest import Settle, SetUp
+from .simulated_tv import SimulatedTv
+
+ITEMS: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = [
+    (
+        "climate.a",
+        "cool",
+        {"temperature": 23.5, "current_temperature": 26.0},
+        {"kind": "climate", "on": True, "text": "Cool · 23.5° · room 26°"},
+    ),
+    (
+        "climate.a",
+        "off",
+        {"temperature": None},
+        {"kind": "climate", "on": False, "text": "Off"},
+    ),
+    ("climate.a", "eco", {}, {"kind": "climate", "on": True, "text": "eco"}),
+    ("climate.a", "unavailable", {}, {"kind": "climate", "text": "Unavailable"}),
+    (
+        "light.a",
+        "on",
+        {"supported_color_modes": ["color_temp"], "brightness": 153},
+        {"kind": "light", "on": True, "text": "On · 60%"},
+    ),
+    (
+        "light.a",
+        "on",
+        {"supported_color_modes": ["hs"], "brightness": None},
+        {"kind": "light", "on": True, "text": "On"},
+    ),
+    (
+        "light.a",
+        "off",
+        {"supported_color_modes": ["brightness"]},
+        {"kind": "light", "on": False, "text": "Off"},
+    ),
+    (
+        "light.a",
+        "on",
+        {"supported_color_modes": ["onoff"]},
+        {"kind": "switch", "on": True, "text": "On"},
+    ),
+    ("switch.a", "on", {}, {"kind": "switch", "on": True, "text": "On"}),
+    ("switch.a", "unknown", {}, {"kind": "switch", "text": "Unavailable"}),
+    ("fan.a", "off", {}, {"kind": "switch", "on": False, "text": "Off"}),
+    ("input_boolean.a", "on", {}, {"kind": "switch", "on": True, "text": "On"}),
+    (
+        "cover.a",
+        "open",
+        {"current_position": 40},
+        {"kind": "cover", "on": True, "text": "Open · 40%"},
+    ),
+    (
+        "cover.a",
+        "closing",
+        {"current_position": 40},
+        {"kind": "cover", "on": False, "text": "Closing"},
+    ),
+    ("cover.a", "opening", {}, {"kind": "cover", "on": True, "text": "Opening"}),
+    ("cover.a", "closed", {}, {"kind": "cover", "on": False, "text": "Closed"}),
+    (
+        "binary_sensor.a",
+        "on",
+        {"device_class": "door"},
+        {"kind": "info", "text": "Open", "level": "warn"},
+    ),
+    (
+        "binary_sensor.a",
+        "off",
+        {"device_class": "window"},
+        {"kind": "info", "text": "Closed"},
+    ),
+    (
+        "binary_sensor.a",
+        "on",
+        {"device_class": "motion"},
+        {"kind": "info", "text": "Detected"},
+    ),
+    ("binary_sensor.a", "off", {}, {"kind": "info", "text": "Off"}),
+    (
+        "binary_sensor.a",
+        "unavailable",
+        {},
+        {"kind": "info", "text": "Unavailable", "level": "warn"},
+    ),
+    (
+        "sensor.a",
+        "21.4",
+        {"unit_of_measurement": "°C"},
+        {"kind": "info", "text": "21.4 °C"},
+    ),
+    ("sensor.a", "washing  \n now", {}, {"kind": "info", "text": "washing now"}),
+]
+
+
+@pytest.mark.parametrize(("entity_id", "state", "attributes", "item"), ITEMS)
+async def test_items(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    entity_id: str,
+    state: str,
+    attributes: dict[str, Any],
+    item: dict[str, Any],
+) -> None:
+    """States become short texts."""
+    hass.states.async_set(entity_id, state, {"friendly_name": "Thing", **attributes})
+    await set_up(("a", entity_id))
+    assert tv.panel
+    assert tv.panel["items"] == [
+        {"id": "a", "name": "Thing", "on": False, "level": "ok", **item}
+    ]
+    assert tv.panel["sleep"] == {"ends_at": 0}
+
+
+async def test_hebrew(hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp) -> None:
+    """The texts are in the language of Home Assistant."""
+    await hass.config.async_update(language="he")
+    hass.states.async_set("climate.a", "heat", {"current_temperature": 19})
+    hass.states.async_set("cover.b", "closed")
+    hass.states.async_set("binary_sensor.d", "on", {"device_class": "moisture"})
+    await set_up(
+        ("a", "climate.a"),
+        ("b", "cover.b"),
+        ("c", "switch.c"),
+        ("d", "binary_sensor.d"),
+    )
+    assert tv.panel
+    assert [item["text"] for item in tv.panel["items"]] == [
+        "חימום · בחדר 19°",
+        "סגור",
+        "לא זמין",
+        "רטוב",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("moment", "text"),
+    [
+        ("2026-12-25T17:05:00+00:00", "19:05"),
+        ("2026-12-25T22:44:08+00:00", "2026-12-26 00:44"),
+        ("soon", "soon"),
+    ],
+)
+async def test_moments(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    freezer: FrozenDateTimeFactory,
+    moment: str,
+    text: str,
+) -> None:
+    """A moment is shown in local time, and without the date when it is today."""
+    freezer.move_to("2026-12-25T10:00:00+00:00")
+    await hass.config.async_update(time_zone="Asia/Jerusalem")
+    hass.states.async_set("sensor.a", moment, {"device_class": "timestamp"})
+    await set_up(("a", "sensor.a"))
+    assert tv.panel
+    assert tv.panel["items"][0]["text"] == text
+
+
+async def test_long_texts(hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp) -> None:
+    """Long names are cut, and an emoji counts for two like on the TV."""
+    hass.states.async_set("sensor.a", "🚪" * 60, {"friendly_name": "x" * 50})
+    await set_up(("a", "sensor.a"))
+    assert tv.panel
+    assert tv.panel["items"][0]["name"] == "x" * 39 + "…"
+    assert tv.panel["items"][0]["text"] == "🚪" * 39 + "…"
+
+
+async def test_changes_are_joined(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle
+) -> None:
+    """Changes that come close together are one message, and nothing gets lost."""
+    hass.states.async_set("switch.a", "off")
+    hass.states.async_set("switch.b", "off")
+    await set_up(("a", "switch.a"))
+    tv.received.clear()
+    with patch("custom_components.psychotv.panel._JOIN_SECONDS", 0.05):
+        for state in ("on", "off", "on"):
+            hass.states.async_set("switch.a", state)
+            await hass.async_block_till_done()
+        await settle()
+    assert [body["items"][0]["on"] for body in tv.bodies("/home")] == [True]
+    # A device that was not chosen, and a change that is not shown.
+    hass.states.async_set("switch.b", "on")
+    hass.states.async_set("switch.a", "on", {"power": 5})
+    await settle()
+    assert len(tv.bodies("/home")) == 1
+
+
+async def test_repeats(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The panel and the chips are sent again, or the TV would hide them."""
+    entry = await set_up()
+    await entry.runtime_data.panel.async_set_chip("a", "Hi", "warn")
+    tv.received.clear()
+    freezer.tick(timedelta(minutes=10, seconds=1))
+    async_fire_time_changed(hass)
+    await settle()
+    assert len(tv.bodies("/home")) == 1
+    assert tv.bodies("/status") == [{"id": "a", "text": "Hi", "level": "warn"}]
+
+
+async def test_nothing_in_standby(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle, web: Any
+) -> None:
+    """A TV in standby is left alone, and gets everything when it is on again."""
+    hass.states.async_set("switch.a", "off")
+    entry = await set_up(("a", "switch.a"))
+    panel = entry.runtime_data.panel
+    await panel.async_set_chip("old", "Old", "ok")
+    tv.screen_on = False
+    await tv.play(web, "idle")
+    tv.received.clear()
+
+    hass.states.async_set("switch.a", "on")
+    await panel.async_set_chip("new", "New", "ok")
+    await panel.async_set_chip("old", "", "ok")
+    await settle()
+    assert tv.received == []
+
+    tv.screen_on = True
+    await tv.play(web, "idle")
+    await settle()
+    assert tv.panel
+    assert tv.panel["items"][0]["on"] is True
+    assert tv.chips == {"new": {"text": "New", "level": "ok"}}
+
+
+async def test_restart_of_the_app(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle, web: Any
+) -> None:
+    """After a restart the TV says hello and gets everything."""
+    entry = await set_up()
+    await entry.runtime_data.panel.async_set_chip("a", "Hi", "ok")
+    tv.restart_app()
+    tv.app_version, tv.name = "1.7.0", "New name"
+    reply = await tv.hello(web)
+    assert (reply.status, reply.signed) == (200, True)
+    await settle()
+    assert tv.panel is not None
+    assert tv.chips == {"a": {"text": "Hi", "level": "ok"}}
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert (device.name, device.sw_version) == ("New name", "1.7.0")
+
+
+async def test_unplugged(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A TV that doesn't answer is unavailable, and is found again by itself."""
+    hass.states.async_set("switch.a", "off")
+    await set_up(("a", "switch.a"))
+    assert hass.states.get("media_player.living_room_tv").state == "idle"
+    await tv.stop()
+    hass.states.async_set("switch.a", "on")
+    await settle()
+    assert hass.states.get("media_player.living_room_tv").state == "unavailable"
+    # The sleep timer is ours.
+    assert hass.states.get("number.living_room_tv_sleep_timer").state == "0"
+
+    await tv.start(tv.port)
+    tv.received.clear()
+    freezer.tick(timedelta(minutes=1, seconds=1))
+    async_fire_time_changed(hass)
+    await settle()
+    assert hass.states.get("media_player.living_room_tv").state == "idle"
+    assert tv.panel
+    assert tv.panel["items"][0]["on"] is True
+
+
+async def test_starts_without_the_tv(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle, web: Any
+) -> None:
+    """A TV that is off is no reason to fail, and its hello works."""
+    await tv.stop()
+    entry = await set_up()
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get("media_player.living_room_tv").state == "unavailable"
+    await tv.start(tv.port)
+    await tv.hello(web)
+    await settle()
+    assert hass.states.get("media_player.living_room_tv").state == "idle"
+    assert tv.panel is not None
+
+
+async def test_silence(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The TV is only asked when it was silent for a while."""
+    await set_up()
+    tv.received.clear()
+
+    async def _minutes(count: int) -> int:
+        with patch.object(
+            hass.loop, "time", return_value=hass.loop.time() + count * 60
+        ):
+            await hass.config_entries.async_entries("psychotv")[
+                0
+            ].runtime_data.coordinator.async_refresh()
+        await settle()
+        return len(tv.bodies("/v1/hello"))
+
+    assert await _minutes(1) == 0
+    assert await _minutes(4) == 1
+
+
+async def test_not_paired_any_more(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle
+) -> None:
+    """When the TV doesn't know us the user is asked for a new code."""
+    hass.states.async_set("switch.a", "off")
+    entry = await set_up(("a", "switch.a"))
+    tv.forget()
+    hass.states.async_set("switch.a", "on")
+    await settle()
+    (flow,) = hass.config_entries.flow.async_progress()
+    assert flow["context"]["source"] == "reauth"
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get("media_player.living_room_tv").state == "unavailable"
+    # It is not asked over and over.
+    asked = len(tv.answers)
+    await entry.runtime_data.coordinator.async_refresh()
+    assert len(tv.answers) == asked
+
+
+async def test_forged_answers(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp
+) -> None:
+    """Answers with a wrong signature count as no answer, not as disconnected."""
+    tv.forge_answers = True
+    await set_up()
+    assert hass.states.get("media_player.living_room_tv").state == "unavailable"
+    assert hass.config_entries.flow.async_progress() == []
+
+
+async def test_another_tv_at_the_address(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp
+) -> None:
+    """The id in the answer has to be right too."""
+    tv.replace_id = "f" * 32
+    await set_up()
+    assert hass.states.get("media_player.living_room_tv").state == "unavailable"
+
+
+async def test_new_address_of_home_assistant(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    paired_entry: MockConfigEntry,
+) -> None:
+    """The TV is told when our name or address is not what it knows."""
+    tv.ha_url = "http://192.0.2.99:8123"
+    paired_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        paired_entry, data={**paired_entry.data, "ha_url": tv.ha_url}
+    )
+    with patch.object(paired_entry, "add_to_hass"):
+        await set_up()
+    assert tv.ha_url == "http://192.0.2.10:8123"
+    assert paired_entry.data["ha_url"] == tv.ha_url
+
+    await hass.config.async_update(
+        internal_url="http://192.0.2.11:8123", location_name="Other name"
+    )
+    await settle()
+    assert (tv.ha_name, tv.ha_url) == ("Other name", "http://192.0.2.11:8123")
+    assert len(tv.bodies("/v1/update")) == 2
+    await paired_entry.runtime_data.coordinator.async_tell_address()
+    assert len(tv.bodies("/v1/update")) == 2
+
+
+async def test_chips(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle
+) -> None:
+    """Chips stay until they are removed, also over a restart."""
+    entry = await set_up()
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+
+    async def _status(chip_id: str, text: str, **data: str) -> None:
+        await hass.services.async_call(
+            "psychotv",
+            "status",
+            {"device_id": device.id, "id": chip_id, "text": text, **data},
+            blocking=True,
+        )
+
+    await _status("a", "x" * 50, level="alert")
+    for chip_id in "bcd":
+        await _status(chip_id, chip_id)
+    assert tv.chips["a"] == {"text": "x" * 39 + "…", "level": "alert"}
+    with pytest.raises(ServiceValidationError, match="already shows 4"):
+        await _status("e", "e")
+    await _status("b", "changed")
+    await _status("a", "")
+    await _status("e", "e")
+    expected = dict(tv.chips)
+    assert sorted(expected) == ["b", "c", "d", "e"]
+
+    tv.restart_app()
+    await hass.config_entries.async_reload(entry.entry_id)
+    await settle()
+    assert tv.chips == expected
+
+
+async def test_remove(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    web: Any,
+    hass_storage: dict[str, Any],
+) -> None:
+    """Removing it here tells the TV, and leaves nothing behind."""
+    entry = await set_up()
+    await entry.runtime_data.panel.async_set_chip("a", "Hi", "ok")
+    await hass.config_entries.async_unload(entry.entry_id)
+    assert f"psychotv.{entry.entry_id}" in hass_storage
+    await hass.config_entries.async_remove(entry.entry_id)
+    await settle()
+    assert tv.key_ha is None
+    assert f"psychotv.{entry.entry_id}" not in hass_storage
+    assert er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id) == []
+    async with web.post(f"/api/webhook/{tv.webhook_id}", data=b"x") as response:
+        # What Home Assistant says about any webhook it doesn't know.
+        assert (response.status, await response.read()) == (200, b"")
+
+
+async def test_remove_while_off(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp
+) -> None:
+    """Removing also works when the TV is off."""
+    entry = await set_up()
+    await tv.stop()
+    result = await asyncio.wait_for(
+        hass.config_entries.async_remove(entry.entry_id), 10
+    )
+    assert result == {"require_restart": False}
+
+
+async def test_renamed_entity(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """An entity that gets another id stays on the panel, in the same place."""
+    entity_registry.async_get_or_create(
+        "switch", "test", "1", suggested_object_id="old"
+    )
+    hass.states.async_set("switch.old", "on")
+    entry = await set_up(("a", "switch.old"), media_player="media_player.tv")
+    hass.states.async_remove("switch.old")
+    entity_registry.async_update_entity("switch.old", new_entity_id="switch.new")
+    hass.states.async_set("switch.new", "off")
+    await settle()
+    assert entry.options["devices"] == [{"id": "a", "entity_id": "switch.new"}]
+    assert entry.options["media_player"] == "media_player.tv"
+    assert tv.panel
+    assert [(item["id"], item["text"]) for item in tv.panel["items"]] == [("a", "Off")]
+
+
+async def test_address_the_tv_refuses(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle
+) -> None:
+    """An address that is refused is not offered again and again."""
+    entry = await set_up()
+    asked = len(tv.answers)
+    with patch(
+        "custom_components.psychotv.coordinator.async_get_local_url",
+        return_value="http://192.0.2.11:8123/path",
+    ):
+        for _ in range(3):
+            await entry.runtime_data.coordinator.async_tell_address()
+    assert tv.answers[asked:] == [400]
+    assert entry.data["ha_url"] == "http://192.0.2.10:8123"
