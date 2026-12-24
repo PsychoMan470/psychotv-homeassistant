@@ -3,7 +3,7 @@
 How a Psycho TV (an Android TV launcher) and Home Assistant talk to each other on the home network. "TV" is the launcher, "HA" is the `psychotv` integration.
 
 - Plain HTTP on the home network. Requests and answers are **signed, not encrypted**: nobody without the key can send, change or repeat a message, but someone listening on the network can read them.
-- JSON bodies are UTF-8. No body is larger than 64 KiB. Unknown fields are ignored.
+- JSON bodies are UTF-8. No JSON body is larger than 64 KiB; the picture from `GET /art.jpg` is at most 2 MiB. Unknown fields are ignored.
 - The TV listens on TCP port **8765**, only while its pairing screen is open and after it is paired.
 - A TV has one connection at a time.
 
@@ -89,25 +89,28 @@ The receiver checks, in this order, and compares signatures in constant time:
 
 A sender that gets a correctly signed `time` error may remember the difference between the clocks and try **once** more with a new nonce. The clock of a TV can be wrong after a power cut.
 
+**Times inside a body** (`position_ts`, `ends_at`) are on the sender's own clock, uncorrected, and so is `clock`, which the sender adds to every body that holds such a time: its own Unix time when it made the body. The receiver works with the difference to `clock`, never with its own clock: the age of a position is `clock - position_ts` plus the time since the message arrived, and the sleep timer has `ends_at - clock` seconds left on arrival.
+
 A sender may use the content of an answer only when its signature is correct. An unsigned `401` from the paired TV means that the TV no longer knows this connection: HA asks the user to pair again. No answer at all only means that the TV is off or away.
 
 ## HA to TV
 
-All signed. `200 {"ok": true}` unless stated otherwise. `400` bad body, `404` unknown path.
+All signed. `200 {"ok": true}` unless stated otherwise. Bad body: `400 {"error": "body"}`. Unknown path: `404 {"error": "path"}`.
 
 - **`GET /v1/hello`**: `{"v": 1, "id": "...", "name": "...", "app_version": "1.6.0", "screen_on": true, "overlay": true, "speak": false}`. `screen_on`: the TV is in use, not in standby. `overlay`: it may draw cards over other apps. `speak`: reading aloud is turned on.
+- **`POST /v1/update`** with `{"ha_name", "ha_url"}` (rules as in `finish`): HA's name or address changed. The TV uses the new one from now on. HA sends it when what it told the TV last is no longer right.
 - **`POST /v1/unpair`** with `{}`: HA removed the TV. The TV answers, then forgets the key.
 - **`POST /notify`**: a card over any app. `{"title", "message", "image": "http(s)://...", "duration": 10, "speak": true or "text", "actions": [{"id", "label"}]}`. Title or message is needed. At most 120 / 500 characters, 3 to 120 seconds, two actions (id 32, label 24 characters). The picture is fetched by the TV from its address, without a signature, 8 MB at most. `503 {"error": "overlay"}` when the TV may not draw over other apps.
 - **`POST /status`**: a chip in the top bar. `{"id", "text", "level": "ok|warn|alert"}`. Empty text removes it. At most 4 chips, 40 characters. Hidden 40 minutes after the last update, so HA repeats it.
 - **`POST /media`**: `{"action": "play|pause|play_pause|stop|next|previous|seek|forward|rewind", "position": 0, "seconds": 10}`. `409 {"error": "nothing playing"}` when nothing plays.
-- **`POST /home`**: the whole Home panel, each time: `{"items": [{"id", "name", "kind": "climate|switch|light|cover|info", "on": true, "text", "level": "ok|warn|alert", "icon"}], "sleep": {"ends_at": 0}}`. At most 12 items; id 32, name 40, text 80 characters. `icon` is optional: `climate switch light cover info lamp pc tv fan plug door boiler thermometer`. `light` means dimmable; a light that is only on/off is a `switch`. `ends_at`: Unix seconds, 0 = no sleep timer.
+- **`POST /home`**: the whole Home panel, each time: `{"items": [{"id", "name", "kind": "climate|switch|light|cover|info", "on": true, "text", "level": "ok|warn|alert", "icon"}], "sleep": {"ends_at": 0}, "clock": 1766620800}`. At most 12 items; id 32, name 40, text 80 characters. `icon` is optional: `climate switch light cover info lamp pc tv fan plug door boiler thermometer`. `light` means dimmable; a light that is only on/off is a `switch`. `ends_at`: Unix seconds, 0 = no sleep timer.
 - **`GET /art.jpg`**: the picture of what is playing (JPEG, signed like any answer), or 404.
 
 ## TV to HA
 
-`POST <ha_url>/api/webhook/<webhook_id>`, signed. HA answers `200 {"ok": true}` (signed). HA's webhook is reachable from the home network only, and answers a wrong signature with an unsigned `401`.
+`POST <ha_url>/api/webhook/<webhook_id>`, signed. HA answers `200 {"ok": true}` (signed), or `400 {"error": "body"}` (signed) for a body it can't read or a type it doesn't know. HA's webhook is reachable from the home network only, and answers a wrong signature with an unsigned `401`.
 
-- **What is playing**: `{"type": "playing", "state": "playing|paused|buffering|idle", "screen_on": true, "app", "app_name", "title", "artist", "album", "duration", "position", "position_ts", "image", "can_seek", "can_next", "can_previous"}`. Sent on every change and every minute while playing, and when the screen goes on or off. Times are in seconds. With `idle`, the other fields can be missing. `image` is an address, empty, or `local:<version>`: fetch `GET /art.jpg` when the version changes.
+- **What is playing**: `{"type": "playing", "state": "playing|paused|buffering|idle", "screen_on": true, "app", "app_name", "title", "artist", "album", "duration", "position", "position_ts", "clock", "image", "can_seek", "can_next", "can_previous"}`. Sent on every change and every minute while playing, and when the screen goes on or off. Times are in seconds. With `idle`, the other fields can be missing. `image` is an address, empty, or `local:<version>`: fetch `GET /art.jpg` when the version changes.
 - **Commands from the TV**: `{"type": "command", "cmd": ...}`
   - `toggle` `{"id"}`
   - `temp` `{"id", "delta": 1}`: degrees
@@ -117,9 +120,9 @@ All signed. `200 {"ok": true}` unless stated otherwise. `400` bad body, `404` un
   - `refresh`: send `/home` again
   - `action` `{"id"}`: a button on a card was pressed
   - `test`: send a test card and `/home`
-  - HA acts only on ids the user chose, and only in the way their kind allows.
+  - HA acts only on ids the user chose, and only in the way their kind allows. For anything else it answers 200, does nothing and sends `/home`, so the TV shows the real state.
 - **`{"type": "hello", "id", "name", "app_version", "screen_on"}`**: after pairing and when the TV's app starts. HA answers and sends `/home` and the chips.
-- **`{"type": "unpair"}`**: the user disconnected on the TV. HA stops sending and asks the user to pair again or remove the TV.
+- **`{"type": "unpair"}`**: the user disconnected on the TV. HA stops sending and asks the user to pair again or remove the TV. The TV forgets the key at once, whether or not HA answered; when HA missed the message, the TV looks switched off to it, so HA must let the user enter a new code for a known TV at any time.
 
 ## What this protects against
 
