@@ -1,0 +1,426 @@
+"""The Home panel and the chips on the TV."""
+
+import asyncio
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from enum import StrEnum
+import hashlib
+import logging
+import time
+from typing import Any
+
+from homeassistant.components.binary_sensor import BinarySensorDeviceClass
+from homeassistant.components.climate import HVACMode
+from homeassistant.components.cover import CoverState
+from homeassistant.components.light import (
+    ATTR_BRIGHTNESS,
+    ATTR_SUPPORTED_COLOR_MODES,
+    ColorMode,
+)
+from homeassistant.components.sensor import SensorDeviceClass, async_rounded_state
+from homeassistant.const import (
+    ATTR_DEVICE_CLASS,
+    ATTR_TEMPERATURE,
+    ATTR_UNIT_OF_MEASUREMENT,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    Platform,
+)
+from homeassistant.core import (
+    Event,
+    EventStateChangedData,
+    HomeAssistant,
+    State,
+    callback,
+    split_entity_id,
+)
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import (
+    async_track_entity_registry_updated_event,
+    async_track_state_change_event,
+    async_track_time_interval,
+)
+from homeassistant.helpers.translation import async_translate_state
+from homeassistant.util import dt as dt_util
+
+from .client import PsychoTvError, Refused
+from .const import (
+    CONF_DEVICES,
+    CONF_MEDIA_PLAYER,
+    ICON_AUTO,
+    MAX_CHIP_TEXT,
+    MAX_CHIPS,
+    MAX_ITEM_NAME,
+    MAX_ITEM_TEXT,
+    REPEAT_INTERVAL,
+)
+from .coordinator import PsychoTvConfigEntry, PsychoTvCoordinator
+from .helpers import async_get_texts, one_line, shorten
+from .sleep_timer import SleepTimer
+from .storage import Chip, PsychoTvStore
+
+_LOGGER = logging.getLogger(__name__)
+
+# Changes that come this close together go to the TV as one.
+_JOIN_SECONDS = 0.5
+
+_ATTR_CURRENT_POSITION = "current_position"
+_ATTR_CURRENT_TEMPERATURE = "current_temperature"
+
+_OPENINGS = {
+    BinarySensorDeviceClass.DOOR,
+    BinarySensorDeviceClass.GARAGE_DOOR,
+    BinarySensorDeviceClass.OPENING,
+    BinarySensorDeviceClass.WINDOW,
+}
+_MOMENTS = {SensorDeviceClass.TIMESTAMP, SensorDeviceClass.UPTIME}
+
+
+class Kind(StrEnum):
+    """The kinds of devices the panel knows."""
+
+    CLIMATE = "climate"
+    COVER = "cover"
+    INFO = "info"
+    LIGHT = "light"
+    SWITCH = "switch"
+
+
+@dataclass(frozen=True, slots=True)
+class PanelDevice:
+    """A device the user chose. This is also how it is stored in the options."""
+
+    # What the TV knows the device by. It never changes, see `panel_id`.
+    id: str
+    entity_id: str
+    # Empty: the name in Home Assistant.
+    name: str = ""
+    icon: str = ICON_AUTO
+
+    def as_dict(self) -> dict[str, str]:
+        """Return the device as it is stored."""
+        return asdict(self)
+
+
+class TooManyChips(Exception):
+    """The TV has no room for another chip."""
+
+
+def panel_id(hass: HomeAssistant, entity_id: str) -> str:
+    """Return the id for a newly chosen device.
+
+    The TV remembers its order and what is hidden by this id. The same device gets
+    the same id again when it is removed and chosen later.
+    """
+    registry_entry = er.async_get(hass).async_get(entity_id)
+    source = registry_entry.id if registry_entry else entity_id
+    return hashlib.sha256(source.encode()).hexdigest()[:16]
+
+
+def device_kind(entity_id: str, state: State | None) -> Kind:
+    """Return how the panel shows a device, and with that what it can do."""
+    domain = split_entity_id(entity_id)[0]
+    if domain == Platform.CLIMATE:
+        return Kind.CLIMATE
+    if domain == Platform.COVER:
+        return Kind.COVER
+    if domain == Platform.LIGHT:
+        modes = (state and state.attributes.get(ATTR_SUPPORTED_COLOR_MODES)) or ()
+        return Kind.LIGHT if set(modes) - {ColorMode.ONOFF} else Kind.SWITCH
+    if domain in (Platform.BINARY_SENSOR, Platform.SENSOR):
+        return Kind.INFO
+    return Kind.SWITCH
+
+
+def is_available(state: State | None) -> bool:
+    """Tell if the device has a state that means something."""
+    return state is not None and state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+
+
+def _number(value: object) -> float | None:
+    """Return the value when it is a number."""
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return value
+    return None
+
+
+def _climate_text(state: State, texts: Mapping[str, str]) -> str:
+    """Return for example "Cool · 24° · room 26°"."""
+    parts = [texts.get(f"mode_{state.state}", state.state)]
+    if (target := _number(state.attributes.get(ATTR_TEMPERATURE))) is not None:
+        parts.append(f"{target:g}°")
+    if (
+        current := _number(state.attributes.get(_ATTR_CURRENT_TEMPERATURE))
+    ) is not None:
+        parts.append(f"{texts['room']} {current:g}°")
+    return " · ".join(parts)
+
+
+def _light_text(state: State, texts: Mapping[str, str]) -> str:
+    """Return for example "On · 60%"."""
+    if state.state != STATE_ON:
+        return texts["off"]
+    if (brightness := _number(state.attributes.get(ATTR_BRIGHTNESS))) is None:
+        return texts["on"]
+    return f"{texts['on']} · {round(brightness / 2.55)}%"
+
+
+def _cover_text(state: State, texts: Mapping[str, str]) -> str:
+    """Return for example "Open · 40%"."""
+    value = texts.get(state.state, state.state)
+    position = _number(state.attributes.get(_ATTR_CURRENT_POSITION))
+    if state.state == CoverState.OPEN and position is not None:
+        return f"{value} · {round(position)}%"
+    return value
+
+
+def _state_text(hass: HomeAssistant, state: State) -> str:
+    """Return the state like Home Assistant shows it, for example "Wet"."""
+    entry = er.async_get(hass).async_get(state.entity_id)
+    return async_translate_state(
+        hass,
+        state.state,
+        state.domain,
+        entry.platform if entry else None,
+        entry.translation_key if entry else None,
+        state.attributes.get(ATTR_DEVICE_CLASS),
+    )
+
+
+def _sensor_text(hass: HomeAssistant, state: State) -> str:
+    """Return for example "21.4 °C", or "18:30" for a moment today."""
+    if state.attributes.get(ATTR_DEVICE_CLASS) in _MOMENTS and (
+        moment := dt_util.parse_datetime(state.state)
+    ):
+        local = dt_util.as_local(moment)
+        is_today = local.date() == dt_util.now().date()
+        return local.strftime("%H:%M" if is_today else "%Y-%m-%d %H:%M")
+    if unit := state.attributes.get(ATTR_UNIT_OF_MEASUREMENT):
+        return f"{async_rounded_state(hass, state.entity_id, state)} {unit}"
+    return _state_text(hass, state)
+
+
+def _build_item(
+    hass: HomeAssistant, device: PanelDevice, texts: Mapping[str, str]
+) -> dict[str, Any]:
+    """Return the device as the TV shows it."""
+    state = hass.states.get(device.entity_id)
+    kind = device_kind(device.entity_id, state)
+    is_on = False
+    level = "ok"
+
+    if state is None or not is_available(state):
+        value = texts["unavailable"]
+        level = "warn" if kind is Kind.INFO else "ok"
+    elif kind is Kind.CLIMATE:
+        is_on = state.state != HVACMode.OFF
+        value = _climate_text(state, texts)
+    elif kind is Kind.COVER:
+        is_on = state.state in (CoverState.OPEN, CoverState.OPENING)
+        value = _cover_text(state, texts)
+    elif kind is Kind.LIGHT:
+        is_on = state.state == STATE_ON
+        value = _light_text(state, texts)
+    elif state.domain == Platform.SENSOR:
+        value = _sensor_text(hass, state)
+    elif state.domain == Platform.BINARY_SENSOR:
+        value = _state_text(hass, state)
+        if state.attributes.get(ATTR_DEVICE_CLASS) in _OPENINGS:
+            level = "warn" if state.state == STATE_ON else "ok"
+    else:
+        is_on = state.state == STATE_ON
+        value = texts["on" if state.state == STATE_ON else "off"]
+
+    name = device.name or (state and state.name) or device.entity_id
+    item = {
+        "id": device.id,
+        "name": shorten(one_line(name), MAX_ITEM_NAME),
+        "kind": kind.value,
+        "on": is_on,
+        "text": shorten(one_line(value), MAX_ITEM_TEXT),
+        "level": level,
+    }
+    if device.icon != ICON_AUTO:
+        item["icon"] = device.icon
+    return item
+
+
+class HomePanel:
+    """Keeps the Home panel and the chips on the TV up to date."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: PsychoTvConfigEntry,
+        coordinator: PsychoTvCoordinator,
+        store: PsychoTvStore,
+        sleep_timer: SleepTimer,
+    ) -> None:
+        """Set up the panel. Nothing is sent yet."""
+        self._hass = hass
+        self._entry = entry
+        self._coordinator = coordinator
+        self._store = store
+        self._sleep_timer = sleep_timer
+        self.devices = {
+            device["id"]: PanelDevice(**device)
+            for device in entry.options.get(CONF_DEVICES, [])
+        }
+        self._changed = False
+        self._everything = False
+        self._was_awake = False
+        self._last_panel: dict[str, Any] | None = None
+        # Chips the TV may still show, although they were removed.
+        self._removed_chips: set[str] = set()
+        self._sending = asyncio.Lock()
+        self._task: asyncio.Task[None] | None = None
+
+    @callback
+    def async_start(self) -> None:
+        """Follow the devices, the TV and the sleep timer."""
+        entry = self._entry
+        entity_ids = [device.entity_id for device in self.devices.values()]
+        followed = {*entity_ids}
+        if player := entry.options.get(CONF_MEDIA_PLAYER):
+            followed.add(player)
+
+        entry.async_on_unload(
+            async_track_state_change_event(
+                self._hass, entity_ids, self._async_device_changed
+            )
+        )
+        entry.async_on_unload(
+            async_track_entity_registry_updated_event(
+                self._hass, followed, self._async_entity_renamed
+            )
+        )
+        entry.async_on_unload(
+            async_track_time_interval(
+                self._hass, self._async_repeat, REPEAT_INTERVAL, name="psychotv panel"
+            )
+        )
+        entry.async_on_unload(
+            self._coordinator.async_add_listener(self._async_tv_changed)
+        )
+        entry.async_on_unload(self._sleep_timer.async_add_listener(self.async_schedule))
+        self._async_tv_changed()
+
+    @callback
+    def async_schedule(self, *, everything: bool = False) -> None:
+        """Send the panel soon. Everything: also when it is the same, and the chips."""
+        self._changed = True
+        self._everything |= everything
+        if self._task is None or self._task.done():
+            self._task = self._entry.async_create_background_task(
+                self._hass, self._async_run(), "psychotv panel"
+            )
+
+    async def async_set_chip(self, chip_id: str, text: str, level: str) -> None:
+        """Show, change or remove a chip. It stays until it is removed.
+
+        Raises:
+            TooManyChips: If the TV has no room for it.
+            Refused: If the TV said no.
+        """
+        chips = self._store.chips
+        if text := shorten(one_line(text), MAX_CHIP_TEXT):
+            if chip_id not in chips and len(chips) >= MAX_CHIPS:
+                raise TooManyChips
+            chips[chip_id] = Chip(text=text, level=level)
+            self._removed_chips.discard(chip_id)
+        else:
+            chips.pop(chip_id, None)
+            self._removed_chips.add(chip_id)
+        self._store.async_schedule_save()
+        if not self._coordinator.awake:
+            return
+        try:
+            async with self._sending:
+                await self._async_send_chip(chip_id)
+        except Refused:
+            raise
+        except PsychoTvError as err:
+            _LOGGER.debug("The chip is sent when the TV is back: %s", err)
+
+    @callback
+    def _async_device_changed(self, _event: Event[EventStateChangedData]) -> None:
+        """A chosen device changed."""
+        self.async_schedule()
+
+    @callback
+    def _async_repeat(self, _now: datetime) -> None:
+        """Send everything again, so nothing on the TV gets old."""
+        self.async_schedule(everything=True)
+
+    @callback
+    def _async_tv_changed(self) -> None:
+        """Send everything when the TV is back or its screen went on."""
+        awake = self._coordinator.awake
+        if awake and not self._was_awake:
+            self.async_schedule(everything=True)
+        self._was_awake = awake
+
+    @callback
+    def _async_entity_renamed(
+        self, event: Event[er.EventEntityRegistryUpdatedData]
+    ) -> None:
+        """Follow a device that got another entity id."""
+        data = event.data
+        if data["action"] != "update" or "old_entity_id" not in data:
+            return
+        old, new = data["old_entity_id"], data["entity_id"]
+        options = {**self._entry.options}
+        options[CONF_DEVICES] = [
+            {**device, "entity_id": new} if device["entity_id"] == old else device
+            for device in options.get(CONF_DEVICES, [])
+        ]
+        if options.get(CONF_MEDIA_PLAYER) == old:
+            options[CONF_MEDIA_PLAYER] = new
+        self._hass.config_entries.async_update_entry(self._entry, options=options)
+        self._hass.config_entries.async_schedule_reload(self._entry.entry_id)
+
+    async def _async_run(self) -> None:
+        """Send as long as there is something new."""
+        while self._changed:
+            await asyncio.sleep(_JOIN_SECONDS)
+            self._changed = False
+            everything, self._everything = self._everything, False
+            if not self._coordinator.awake:
+                # Everything is sent when it is back.
+                continue
+            try:
+                async with self._sending:
+                    await self._async_send_panel(everything)
+                    if everything:
+                        for chip_id in {*self._store.chips, *self._removed_chips}:
+                            await self._async_send_chip(chip_id)
+            except PsychoTvError as err:
+                self._last_panel = None
+                _LOGGER.debug("Could not send the panel: %s", err)
+
+    async def _async_send_panel(self, everything: bool) -> None:
+        """Send the panel, unless the TV has it already."""
+        texts = await async_get_texts(self._hass)
+        ends_at = self._sleep_timer.ends_at
+        panel = {
+            "items": [
+                _build_item(self._hass, device, texts)
+                for device in self.devices.values()
+            ],
+            "sleep": {"ends_at": int(ends_at.timestamp()) if ends_at else 0},
+        }
+        if panel == self._last_panel and not everything:
+            return
+        await self._coordinator.async_send(
+            "POST", "/home", {**panel, "clock": int(time.time())}
+        )
+        self._last_panel = panel
+
+    async def _async_send_chip(self, chip_id: str) -> None:
+        """Send one chip as it is now."""
+        chip = self._store.chips.get(chip_id) or Chip(text="", level="ok")
+        await self._coordinator.async_send("POST", "/status", {"id": chip_id, **chip})
+        if chip_id not in self._store.chips:
+            self._removed_chips.discard(chip_id)
