@@ -1,0 +1,10 @@
+# The bluetooth extra keeps the libraries behind the shared fixtures at the right version.
+pytest-homeassistant[bluetooth]==2026.12.3
+mypy==2.5.0
+pytest-cov
+ruff==0.17.8
+# What the camera and zeroconf integrations of Home Assistant need.
+av==19.0.2
+numpy==2.3.2
+PyTurboJPEG==1.8.3
+zeroconf==0.154.0
