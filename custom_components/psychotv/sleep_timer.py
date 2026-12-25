@@ -15,7 +15,7 @@ from .client import PsychoTvError
 from .const import MAX_SLEEP_MINUTES
 from .coordinator import PsychoTvConfigEntry, PsychoTvCoordinator
 from .helpers import async_get_texts
-from .storage import PsychoTvStore, StoredSleep
+from .storage import PsychoTvStore, Sleep
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -24,7 +24,9 @@ _WARNING_CARD_SECONDS = 15
 # Off by hand for this long cancels the timer.
 _OFF_SECONDS = 60
 # After a restart, a timer that ended longer ago than this is dropped.
-_LATE = timedelta(minutes=10)
+_LATE_SECONDS = 600
+# Two times this close together are the same.
+_SAME = timedelta(seconds=1)
 
 
 class SleepTimer:
@@ -47,13 +49,19 @@ class SleepTimer:
         self._listeners: list[CALLBACK_TYPE] = []
         self._cancel_off: CALLBACK_TYPE | None = None
         self._cancel_step: CALLBACK_TYPE | None = None
+        self._ends_at: datetime | None = None
 
     @property
     def ends_at(self) -> datetime | None:
-        """Return when the TV goes off."""
+        """Return when the TV goes off, on the clock as it is set now."""
         if (sleep := self._store.sleep) is None:
             return None
-        return dt_util.utc_from_timestamp(sleep.ends_at)
+        left = timedelta(seconds=sleep.deadline - self._hass.loop.time())
+        ends_at = dt_util.utcnow() + left
+        # The two clocks never agree completely. That must not look like a change.
+        if self._ends_at is None or abs(ends_at - self._ends_at) >= _SAME:
+            self._ends_at = ends_at
+        return self._ends_at
 
     @property
     def minutes(self) -> int:
@@ -67,15 +75,20 @@ class SleepTimer:
         return lambda: self._listeners.remove(listener)
 
     @callback
-    def async_restore(self) -> None:
-        """Go on with the timer after a restart."""
+    def async_setup(self) -> None:
+        """Follow the TV. A timer can be started from here on."""
         self._entry.async_on_unload(self._async_stop)
         self._entry.async_on_unload(
             self._coordinator.async_add_listener(self._async_check_screen)
         )
-        if (ends_at := self.ends_at) is None:
+
+    @callback
+    def async_restore(self) -> None:
+        """Go on with the timer after a restart."""
+        if (sleep := self._store.sleep) is None or self._cancel_step:
+            # The second: it was started while Home Assistant was starting.
             return
-        if dt_util.utcnow() - ends_at > _LATE:
+        if self._hass.loop.time() - sleep.deadline > _LATE_SECONDS:
             self.async_cancel()
             return
         self._async_schedule()
@@ -84,8 +97,8 @@ class SleepTimer:
     def async_start(self, minutes: int) -> None:
         """Start the timer, or start it again with another time."""
         minutes = max(1, min(minutes, MAX_SLEEP_MINUTES))
-        self._store.sleep = StoredSleep(
-            ends_at=dt_util.utcnow().timestamp() + minutes * 60,
+        self._store.sleep = Sleep(
+            deadline=self._hass.loop.time() + minutes * 60,
             minutes=minutes,
             warned=False,
         )
@@ -124,7 +137,7 @@ class SleepTimer:
         self._async_stop()
         if (sleep := self._store.sleep) is None:
             return
-        left = sleep.ends_at - dt_util.utcnow().timestamp()
+        left = sleep.deadline - self._hass.loop.time()
         if sleep.warned:
             self._cancel_step = async_call_later(
                 self._hass, max(0, left), self._async_end
@@ -142,10 +155,7 @@ class SleepTimer:
             return
         sleep.warned = True
         # Without a full minute left, after a restart, the minute starts now.
-        sleep.ends_at = max(
-            sleep.ends_at,
-            dt_util.utcnow().timestamp() + min(_WARNING_SECONDS, sleep.minutes * 60),
-        )
+        sleep.deadline = self._hass.loop.time() + _WARNING_SECONDS
         self._async_schedule()
         self._async_changed()
         if not self._coordinator.awake:

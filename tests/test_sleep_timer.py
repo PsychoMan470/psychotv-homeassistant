@@ -1,13 +1,16 @@
 """The sleep timer."""
 
+import asyncio
 from datetime import timedelta
 from typing import Any
+from unittest.mock import patch
 
 from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant.common import async_fire_time_changed, async_mock_service
 
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
@@ -220,3 +223,173 @@ async def test_restart(
     assert _state(hass, NUMBER) == "0"
     await later(120)
     assert len(calls) == 1
+
+
+async def _reload(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, settle: Settle, seconds: float
+) -> None:
+    """Restart after a while."""
+    (entry,) = hass.config_entries.async_entries("psychotv")
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    freezer.tick(timedelta(seconds=seconds))
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await settle()
+
+
+@pytest.mark.parametrize(
+    ("away", "left"),
+    [
+        (600, 1200),
+        # Less than a minute is left, or it is just over: the card, then a minute.
+        (1790, 60),
+        (1900, 60),
+        # The clock was set back in the meantime. It doesn't get longer.
+        (-7200, 1800),
+    ],
+)
+async def test_over_a_restart(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    later: Any,
+    freezer: FrozenDateTimeFactory,
+    away: int,
+    left: int,
+) -> None:
+    """The time goes on while Home Assistant restarts."""
+    await set_up(media_player=OTHER)
+    calls = async_mock_service(hass, "media_player", "turn_off")
+    await _set(hass, 30)
+    await _reload(hass, freezer, settle, away)
+    await later(1)
+    assert _state(hass, NUMBER) == "30"
+    assert tv.panel
+    ends_at = tv.panel["sleep"]["ends_at"]
+    assert abs(ends_at - tv.panel["clock"] - left) <= 2
+    assert len(tv.bodies("/notify")) == (1 if left == 60 else 0)
+    if left > 60:
+        await later(left - 60)
+        assert len(tv.bodies("/notify")) == 1
+    await later(61)
+    assert len(calls) == 1
+
+
+async def test_restart_that_took_too_long(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    later: Any,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The next day the TV doesn't go off."""
+    await set_up(media_player=OTHER)
+    calls = async_mock_service(hass, "media_player", "turn_off")
+    await _set(hass, 30)
+    await _reload(hass, freezer, settle, 30 * 60 + 700)
+    await later(120)
+    assert (_state(hass, NUMBER), calls) == ("0", [])
+
+
+@pytest.mark.parametrize("jump", [-86_400, -300, 300, 86_400])
+async def test_clock_that_is_set(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    later: Any,
+    freezer: FrozenDateTimeFactory,
+    jump: int,
+) -> None:
+    """The timer counts time, whatever happens to the clock."""
+    entry = await set_up(media_player=OTHER)
+    calls = async_mock_service(hass, "media_player", "turn_off")
+    await _set(hass, 30)
+
+    async def _check(left: int) -> None:
+        entry.runtime_data.panel.async_schedule(everything=True)
+        entry.runtime_data.coordinator.async_update_listeners()
+        await settle()
+        assert tv.panel
+        assert abs(tv.panel["sleep"]["ends_at"] - tv.panel["clock"] - left) <= 2
+        end = dt_util.parse_datetime(_state(hass, END), raise_on_error=True)
+        assert abs((end - dt_util.utcnow()).total_seconds() - left) <= 2
+
+    real_time = hass.loop.time
+    jumped = 0
+
+    def _set_clock() -> None:
+        """Set the clock on the wall only."""
+        nonlocal jumped
+        jumped += jump
+        freezer.tick(timedelta(seconds=jump))
+
+    with patch.object(hass.loop, "time", lambda: real_time() - jumped):
+        await later(600)
+        _set_clock()
+        await _check(1200)
+        await later(1140)
+        assert len(tv.bodies("/notify")) == 1
+        _set_clock()
+        await _check(60)
+        await later(58)
+        assert calls == []
+        await later(3)
+        assert len(calls) == 1
+
+
+async def test_same_end(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle
+) -> None:
+    """Two clocks that differ a little don't change the end all the time."""
+    entry = await set_up()
+    await _set(hass, 30)
+    ends = set()
+    for _ in range(50):
+        await asyncio.sleep(0.001)
+        ends.add(entry.runtime_data.sleep_timer.ends_at)
+    assert len(ends) == 1
+
+
+async def test_started_while_home_assistant_starts(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    web: Any,
+    settle: Settle,
+    later: Any,
+) -> None:
+    """A timer from before Home Assistant is ready ends with the integration too."""
+    hass.set_state(CoreState.starting)
+    entry = await set_up(media_player=OTHER)
+    calls = async_mock_service(hass, "media_player", "turn_off")
+    # Turned off by hand counts already.
+    await tv.command(web, "sleep", minutes=60)
+    tv.screen_on = False
+    await tv.play(web, "idle")
+    await later(61)
+    assert _state(hass, NUMBER) == "0"
+
+    tv.screen_on = True
+    await tv.play(web, "idle")
+    await tv.command(web, "sleep", minutes=2)
+    await hass.config_entries.async_unload(entry.entry_id)
+    await later(400)
+    assert (calls, tv.bodies("/notify")) == ([], [])
+
+
+async def test_started_before_home_assistant_is_ready(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, web: Any, later: Any
+) -> None:
+    """The timer isn't started again when Home Assistant is ready."""
+    hass.set_state(CoreState.starting)
+    await set_up(media_player=OTHER)
+    calls = async_mock_service(hass, "media_player", "turn_off")
+    await tv.command(web, "sleep", minutes=2)
+    await later(61)
+    assert len(tv.bodies("/notify")) == 1
+    hass.set_state(CoreState.running)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+    await later(61)
+    assert (len(calls), len(tv.bodies("/notify"))) == (1, 1)

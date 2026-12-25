@@ -66,6 +66,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: PsychoTvConfigEntry) -> 
         store=store,
     )
 
+    sleep_timer.async_setup()
     panel.async_start()
     async_register_webhook(hass, entry)
     await coordinator.async_refresh()

@@ -1,6 +1,7 @@
 """What a Psycho TV connection remembers over a restart of Home Assistant."""
 
 from dataclasses import dataclass
+import time
 from typing import Any, TypedDict
 
 from homeassistant.core import HomeAssistant, callback
@@ -21,10 +22,11 @@ class Chip(TypedDict):
 
 
 @dataclass(slots=True)
-class StoredSleep:
+class Sleep:
     """A running sleep timer."""
 
-    ends_at: float
+    # On the clock of the event loop, which nobody can set.
+    deadline: float
     minutes: int
     warned: bool
 
@@ -34,6 +36,7 @@ class PsychoTvStore:
 
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         """Set up the store. Nothing is read yet."""
+        self._loop = hass.loop
         self._store: Store[dict[str, Any]] = Store(
             hass, _VERSION, f"{DOMAIN}.{entry_id}", private=True
         )
@@ -43,7 +46,7 @@ class PsychoTvStore:
         # The last mode of each climate device that was on, by its id on the panel.
         self.modes: dict[str, str] = {}
         self.nonces = NonceMemory()
-        self.sleep: StoredSleep | None = None
+        self.sleep: Sleep | None = None
 
     async def async_load(self) -> None:
         """Read what was remembered."""
@@ -54,7 +57,14 @@ class PsychoTvStore:
         self.modes = data.get("modes", {})
         self.nonces = NonceMemory(data["nonces"])
         if sleep := data["sleep"]:
-            self.sleep = StoredSleep(**sleep)
+            # Only here the clock on the wall counts. When it was set in the meantime,
+            # the timer still doesn't get longer than it was.
+            left = min(sleep["ends_at"] - time.time(), sleep["minutes"] * 60)
+            self.sleep = Sleep(
+                deadline=self._loop.time() + left,
+                minutes=sleep["minutes"],
+                warned=sleep["warned"],
+            )
 
     @callback
     def async_schedule_save(self) -> None:
@@ -78,7 +88,7 @@ class PsychoTvStore:
             "removed_chips": sorted(self.removed_chips),
             "sleep": self.sleep
             and {
-                "ends_at": self.sleep.ends_at,
+                "ends_at": time.time() + self.sleep.deadline - self._loop.time(),
                 "minutes": self.sleep.minutes,
                 "warned": self.sleep.warned,
             },
