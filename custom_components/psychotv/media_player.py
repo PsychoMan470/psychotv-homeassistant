@@ -97,10 +97,11 @@ class PsychoTvMediaPlayer(PsychoTvEntity, MediaPlayerEntity):
     def supported_features(self) -> MediaPlayerEntityFeature:
         """Return only what works right now."""
         features = MediaPlayerEntityFeature(0)
+        if self._power_player:
+            # Also when it is off already, or "good night" ends with an error.
+            features |= MediaPlayerEntityFeature.TURN_OFF
         if self.state is MediaPlayerState.OFF:
             return features
-        if self._power_player:
-            features |= MediaPlayerEntityFeature.TURN_OFF
         playing = self._playing
         if playing.state == "idle":
             return features
@@ -206,6 +207,8 @@ class PsychoTvMediaPlayer(PsychoTvEntity, MediaPlayerEntity):
     @override
     async def async_turn_off(self) -> None:
         """Turn the TV off through the other media player."""
+        if self.state is MediaPlayerState.OFF:
+            return
         await self.hass.services.async_call(
             MEDIA_PLAYER_DOMAIN,
             SERVICE_TURN_OFF,

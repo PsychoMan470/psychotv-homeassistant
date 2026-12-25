@@ -506,6 +506,43 @@ async def test_turn_off(
     assert [call.data["entity_id"] for call in calls] == ["media_player.other"]
 
 
+async def test_turn_off_when_it_is_off(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, web: Any
+) -> None:
+    """A "good night" automation doesn't fail when the TV is off already."""
+    await set_up(media_player="media_player.other")
+    component = hass.data["entity_components"]["media_player"]
+    other = async_capture_events(hass, "call_service")
+    tv.screen_on = False
+    await tv.play(web, "idle")
+    state = hass.states.get(PLAYER)
+    assert state
+    assert (state.state, state.attributes["supported_features"]) == (
+        "off",
+        Feature.TURN_OFF,
+    )
+    await hass.services.async_call(
+        "media_player", "turn_off", {"entity_id": PLAYER}, blocking=True
+    )
+    assert component.get_entity(PLAYER)
+    # Only our own call, the other player isn't asked.
+    assert [event.data["service_data"]["entity_id"] for event in other] == [PLAYER]
+
+
+@pytest.mark.parametrize("screen_on", [True, False])
+async def test_toggle(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, web: Any, screen_on: bool
+) -> None:
+    """Without a way to turn it on, Home Assistant says clearly that it can't."""
+    await set_up(media_player="media_player.other")
+    tv.screen_on = screen_on
+    await tv.play(web, "idle")
+    with pytest.raises(ServiceNotSupported):
+        await hass.services.async_call(
+            "media_player", "toggle", {"entity_id": PLAYER}, blocking=True
+        )
+
+
 async def test_no_turn_off(hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp) -> None:
     """Without the other media player there is no such button."""
     await set_up()
