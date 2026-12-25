@@ -1,5 +1,6 @@
 """The state of a Psycho TV and the way to it."""
 
+import asyncio
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 import logging
@@ -202,6 +203,7 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
         self._keys = (entry.data[CONF_KEY_HA], entry.data[CONF_KEY_TV])
         # How often the TV was heard, to see if something came in the meantime.
         self._contacts = 0
+        self._asking: asyncio.Task[None] | None = None
         self._last_contact: float | None = None
         self._last_playing: float | None = None
         self._last_question: float | None = None
@@ -260,9 +262,9 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
                 self.async_set_updated_data(data)
             raise
         except Refused:
-            self.async_contact()
+            self._async_contact()
             raise
-        self.async_contact()
+        self._async_contact()
         return answer
 
     @callback
@@ -282,18 +284,33 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
             data = replace(data, screen_on=message["screen_on"])
         self._async_update_device(data)
         self.async_set_updated_data(self._answering(data))
-        self.config_entry.async_create_background_task(
-            self.hass, self._async_after_hello(), "psychotv after hello"
+        self._async_ask()
+
+    @callback
+    def async_handle_command(self) -> None:
+        """Somebody uses the TV. Then it is there, and its screen is on.
+
+        What we know is old when it says something else, so the TV is asked.
+        """
+        self._heard()
+        if not self.awake and (self._asking is None or self._asking.done()):
+            self._async_ask()
+
+    @callback
+    def _async_ask(self) -> None:
+        """Ask the TV how it is doing, after it sent something."""
+        self._asking = self.config_entry.async_create_background_task(
+            self.hass, self._async_ask_after_message(), "psychotv ask"
         )
 
-    async def _async_after_hello(self) -> None:
-        """Ask the TV how it is doing, after it said that it is there."""
+    async def _async_ask_after_message(self) -> None:
+        """Ask the TV. No answer doesn't mean that it is away, it was just there."""
         asked_at = self.hass.loop.time()
         try:
             hello = await self.client.async_hello()
         except PsychoTvError as err:
-            # It was there just now. The next question finds out more.
-            _LOGGER.debug("No answer after hello: %s", err)
+            # The next question finds out more.
+            _LOGGER.debug("No answer after a message: %s", err)
         else:
             if hello.tv_id == self.tv_id:
                 self.async_set_updated_data(self._online(hello, asked_at))
@@ -359,8 +376,8 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
         return self._offline()
 
     @callback
-    def async_contact(self) -> None:
-        """The TV answered, or sent something."""
+    def _async_contact(self) -> None:
+        """The TV answered."""
         self._heard()
         if not self.data.online:
             self.async_set_updated_data(self._answering(self.data))

@@ -1,6 +1,7 @@
 """The Home panel, the chips and following the TV."""
 
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 import time
 from typing import Any
@@ -8,9 +9,14 @@ from unittest.mock import patch
 
 from freezegun.api import FrozenDateTimeFactory
 import pytest
-from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
+from pytest_homeassistant.common import (
+    MockConfigEntry,
+    async_capture_events,
+    async_fire_time_changed,
+)
 
 from custom_components.psychotv.client import CannotConnect, NotPaired
+from custom_components.psychotv.coordinator import Playing
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
@@ -517,9 +523,42 @@ async def test_command_of_a_tv_that_was_away(
         await coordinator.async_send("GET", "/art.jpg")
     assert not coordinator.data.online
     await tv.start(tv.port)
+    # It was in standby and played something before. Its messages since got lost.
+    coordinator.data = replace(
+        coordinator.data, screen_on=False, playing=Playing(state="paused", title="Old")
+    )
+    changes = async_capture_events(hass, "state_changed")
+    tv.panel = None
+    tv.received.clear()
+    for _ in range(3):
+        await tv.command(web, "refresh")
+    await settle()
+    assert coordinator.awake
+    assert tv.panel
+    assert len(tv.bodies("/v1/hello")) == 1
+    states = [
+        event.data["new_state"].state
+        for event in changes
+        if event.data["entity_id"] == "media_player.living_room_tv"
+    ]
+    assert states == ["idle"]
+
+
+async def test_command_and_no_answer(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle, web: Any
+) -> None:
+    """A TV that can't be asked is still away, and is asked again later."""
+    entry = await set_up()
+    coordinator = entry.runtime_data.coordinator
+    await tv.stop()
+    with pytest.raises(CannotConnect):
+        await coordinator.async_send("GET", "/art.jpg")
     await tv.command(web, "refresh")
     await settle()
-    assert coordinator.data.online
+    assert not coordinator.data.online
+    await tv.start(tv.port)
+    await coordinator.async_refresh()
+    assert coordinator.awake
 
 
 async def test_forged_answers(

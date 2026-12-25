@@ -282,8 +282,6 @@ async def test_redirects_that_are_refused(
         "127.0.0.1",
         "::1",
         "0.0.0.0",
-        "169.254.1.1",
-        "fe80::1",
         "224.0.0.1",
     ],
 )
@@ -303,7 +301,7 @@ async def test_names_that_lead_to_home_assistant(
 
 
 @pytest.mark.parametrize(
-    "address", ["127.0.0.1", "::1", "0.0.0.0", "169.254.1.1", "fe80::1", "224.0.0.1"]
+    "address", ["127.0.0.1", "::1", "0.0.0.0", "::ffff:127.0.0.1", "224.0.0.1"]
 )
 async def test_names_that_are_refused_on_every_port(
     server: MediaServer, get_cover: GetCover, names: dict[str, list[str]], address: str
@@ -464,3 +462,23 @@ async def test_what_the_server_sees(server: MediaServer, get_cover: GetCover) ->
     assert [headers["Host"] for headers in seen] == [f"{SERVER}:8096"] * 2
     assert all("Cookie" not in headers for headers in seen)
     assert seen[0]["User-Agent"].startswith("HomeAssistant/")
+
+
+@pytest.mark.parametrize("address", ["fe80::1", "fe80::1%2", "169.254.1.1"])
+async def test_link_local_address_of_a_name(
+    server: MediaServer, get_cover: GetCover, names: dict[str, list[str]], address: str
+) -> None:
+    """A name can have such an address too. Only the other ones are used."""
+    names["media.example"] = [address, SERVER]
+    assert (await get_cover("http://media.example:8096/a.jpg"))[0] == 200
+    names["other.example"] = [address]
+    assert (await get_cover("http://other.example:8096/a.jpg"))[0] == 404
+    assert server.requests == ["media.example:8096/a.jpg"]
+
+
+async def test_long_headers(server: MediaServer, get_cover: GetCover) -> None:
+    """Some servers send a lot before the picture."""
+    server.handler = lambda _request: aiohttp_web.Response(
+        body=JPEG, content_type="image/jpeg", headers={"X-Policy": "x" * 20_000}
+    )
+    assert (await get_cover(f"http://{SERVER}/a.jpg"))[0] == 200

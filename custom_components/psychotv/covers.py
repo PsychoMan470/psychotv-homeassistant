@@ -19,6 +19,7 @@ from yarl import URL
 from homeassistant.components import network
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import (
+    MAXIMUM_HEADER_SIZE,
     SERVER_SOFTWARE,
     HomeAssistantTCPConnector,
     async_get_clientsession,
@@ -116,8 +117,16 @@ class _CheckedResolver(AbstractResolver):
     ) -> list[ResolveResult]:
         """Return the addresses of a name, with the port they are for."""
         results = await self._connector.async_resolve_host(host)
-        if any(self._is_refused(result["host"], port) for result in results):
-            raise OSError("The name leads to Home Assistant")
+        # Names that end in ".local" often have such an address too. It isn't used.
+        results = [
+            result
+            for result in results
+            if (ip := parse_ip(result["host"])) is None or not ip.is_link_local
+        ]
+        if not results or any(
+            self._is_refused(result["host"], port) for result in results
+        ):
+            raise OSError("The name leads to Home Assistant, or nowhere")
         return [{**result, "port": port} for result in results]
 
     @override
@@ -147,6 +156,9 @@ async def _async_fetch(
         ),
         cookie_jar=aiohttp.DummyCookieJar(),
         headers={aiohttp.hdrs.USER_AGENT: SERVER_SOFTWARE},
+        # Like every session of Home Assistant. Some servers send very long headers.
+        max_line_size=MAXIMUM_HEADER_SIZE,
+        max_field_size=MAXIMUM_HEADER_SIZE,
     ) as session:
         for _ in range(_MAX_REDIRECTS + 1):
             host = normal_host(url.host or "")
