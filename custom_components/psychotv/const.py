@@ -17,6 +17,8 @@ CONF_KEY_HA: Final = "key_ha"
 CONF_KEY_TV: Final = "key_tv"
 
 # Config entry options.
+CONF_BUTTONS: Final = "buttons"
+CONF_CONFIRM: Final = "confirm"
 CONF_DEVICES: Final = "devices"
 CONF_MEDIA_PLAYER: Final = "media_player"
 
@@ -29,6 +31,8 @@ MAX_CHIP_TEXT: Final = 40
 MAX_CODE_LENGTH: Final = 7
 MAX_DEVICES: Final = 12
 MAX_ID: Final = 32
+MAX_ITEM_BUTTON_LABEL: Final = 16
+MAX_ITEM_BUTTONS: Final = 2
 MAX_ITEM_NAME: Final = 40
 MAX_ITEM_TEXT: Final = 80
 MAX_LABEL: Final = 24
@@ -63,6 +67,13 @@ ICONS: Final = [
     "boiler",
     "thermometer",
 ]
+# What a button of a device can run, and the action that runs it.
+PRESS_SERVICES: Final = {
+    "button": "press",
+    "input_button": "press",
+    "scene": "turn_on",
+    "script": "turn_on",
+}
 LEVELS: Final = ["ok", "warn", "alert"]
 
 # The panel and the chips are sent again this often, also when nothing changed.

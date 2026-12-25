@@ -1,6 +1,7 @@
 """Set up a Psycho TV from the screen: pair it, then choose its devices."""
 
 from collections.abc import Mapping
+from dataclasses import replace
 from ipaddress import IPv4Address
 import logging
 import re
@@ -24,6 +25,7 @@ from homeassistant.data_entry_flow import section
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.network import NoURLAvailableError
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     EntitySelector,
     EntitySelectorConfig,
     EntityWithDeviceFilterSelectorConfig,
@@ -47,7 +49,9 @@ from .client import (
     async_start_pairing,
 )
 from .const import (
+    CONF_BUTTONS,
     CONF_CODE,
+    CONF_CONFIRM,
     CONF_DEVICES,
     CONF_HA_NAME,
     CONF_HA_URL,
@@ -60,11 +64,14 @@ from .const import (
     ICONS,
     MAX_CODE_LENGTH,
     MAX_DEVICES,
+    MAX_ITEM_BUTTON_LABEL,
+    MAX_ITEM_BUTTONS,
     MAX_ITEM_NAME,
+    PRESS_SERVICES,
     PROTOCOL_VERSION,
 )
-from .helpers import async_get_local_url
-from .panel import PanelDevice, panel_id
+from .helpers import async_get_local_url, one_line, text_length
+from .panel import Kind, PanelButton, PanelDevice, device_kind, panel_id
 from .protocol import Keys, is_hex_id, normalize_code
 
 _LOGGER = logging.getLogger(__name__)
@@ -108,6 +115,29 @@ def _error_for(err: PsychoTvError) -> tuple[str, str]:
     if isinstance(err, Refused):
         return "base", "refused"
     return "base", "cannot_connect"
+
+
+def _parse_buttons(
+    user_input: Mapping[str, Any], errors: dict[str, str]
+) -> tuple[PanelButton, ...]:
+    """Return the buttons that were filled in. Errors says what is wrong with them."""
+    buttons = []
+    for number in range(1, MAX_ITEM_BUTTONS + 1):
+        # A button keeps its id, whatever the user makes of it.
+        key = f"button_{number}"
+        label = one_line(user_input.get(f"{key}_label", ""))
+        entity_id = user_input.get(f"{key}_entity")
+        if not label and not entity_id:
+            continue
+        if not label:
+            errors[f"{key}_label"] = "button_without_label"
+        elif text_length(label) > MAX_ITEM_BUTTON_LABEL:
+            errors[f"{key}_label"] = "button_label_too_long"
+        if not entity_id:
+            errors[f"{key}_entity"] = "button_without_entity"
+        else:
+            buttons.append(PanelButton(key, label, entity_id, user_input[CONF_CONFIRM]))
+    return tuple(buttons)
 
 
 class PsychoTvConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -384,6 +414,8 @@ class PsychoTvOptionsFlow(OptionsFlowWithReload):
     """Choose the devices of the Home panel."""
 
     _devices: list[PanelDevice]
+    # The devices whose buttons still have to be asked, by their id on the TV.
+    _ask_buttons: list[str]
     _media_player: str | None
 
     async def async_step_init(
@@ -392,7 +424,7 @@ class PsychoTvOptionsFlow(OptionsFlowWithReload):
         """Choose the devices, their order, and the TV in Home Assistant."""
         options = self.config_entry.options
         known = {
-            device["entity_id"]: PanelDevice(**device)
+            device["entity_id"]: PanelDevice.from_dict(device)
             for device in options.get(CONF_DEVICES, [])
         }
         errors: dict[str, str] = {}
@@ -456,19 +488,24 @@ class PsychoTvOptionsFlow(OptionsFlowWithReload):
     async def async_step_names(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Give the devices another name or icon. All of it is optional."""
+        """Give the devices another name, icon or buttons. All of it is optional."""
         if user_input is not None:
-            self._devices = [
-                PanelDevice(
-                    device.id,
-                    device.entity_id,
-                    name=answers.get(CONF_NAME, "").strip()[:MAX_ITEM_NAME],
-                    icon=answers.get(CONF_ICON, ICON_AUTO),
+            devices = []
+            self._ask_buttons = []
+            for number, device in enumerate(self._devices, 1):
+                answers = user_input.get(f"device_{number}", {})
+                if has_buttons := answers.get(CONF_BUTTONS, False):
+                    self._ask_buttons.append(device.id)
+                devices.append(
+                    replace(
+                        device,
+                        name=answers.get(CONF_NAME, "").strip()[:MAX_ITEM_NAME],
+                        icon=answers.get(CONF_ICON, ICON_AUTO),
+                        buttons=device.buttons if has_buttons else (),
+                    )
                 )
-                for number, device in enumerate(self._devices, 1)
-                for answers in (user_input.get(f"device_{number}", {}),)
-            ]
-            return self._async_save()
+            self._devices = devices
+            return await self._async_ask_buttons_or_save()
 
         schema: dict[Any, Any] = {}
         placeholders: dict[str, str] = {}
@@ -476,29 +513,91 @@ class PsychoTvOptionsFlow(OptionsFlowWithReload):
             state = self.hass.states.get(device.entity_id)
             key = f"device_{number}"
             placeholders[key] = _safe_name(state.name if state else device.entity_id)
-            schema[probatio.Required(key)] = section(
-                probatio.Schema(
-                    {
-                        probatio.Optional(
-                            CONF_NAME, description={"suggested_value": device.name}
-                        ): TextSelector(),
-                        probatio.Required(
-                            CONF_ICON, default=device.icon
-                        ): SelectSelector(
-                            SelectSelectorConfig(
-                                mode=SelectSelectorMode.DROPDOWN,
-                                options=[ICON_AUTO, *ICONS],
-                                translation_key="icon",
-                            )
-                        ),
-                    }
+            fields: dict[Any, Any] = {
+                probatio.Optional(
+                    CONF_NAME, description={"suggested_value": device.name}
+                ): TextSelector(),
+                probatio.Required(CONF_ICON, default=device.icon): SelectSelector(
+                    SelectSelectorConfig(
+                        mode=SelectSelectorMode.DROPDOWN,
+                        options=[ICON_AUTO, *ICONS],
+                        translation_key="icon",
+                    )
                 ),
-                {"collapsed": not (device.name or device.icon != ICON_AUTO)},
+            }
+            # A light can become dimmable later. Its buttons can still be removed.
+            if device.buttons or device_kind(device.entity_id, state) is Kind.SWITCH:
+                fields[
+                    probatio.Required(CONF_BUTTONS, default=bool(device.buttons))
+                ] = BooleanSelector()
+            is_plain = (
+                not device.name and device.icon == ICON_AUTO and not device.buttons
+            )
+            schema[probatio.Required(key)] = section(
+                probatio.Schema(fields), {"collapsed": is_plain}
             )
         return self.async_show_form(
             step_id="names",
             data_schema=probatio.Schema(schema),
             description_placeholders=placeholders,
+        )
+
+    async def _async_ask_buttons_or_save(self) -> ConfigFlowResult:
+        """Go on with the next device that has buttons, if there is one."""
+        if self._ask_buttons:
+            return await self.async_step_buttons()
+        return self._async_save()
+
+    async def async_step_buttons(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose the buttons of one device.
+
+        This is not in the section of the device: Home Assistant doesn't show errors
+        at the fields of a section.
+        """
+        index, device = next(
+            (index, device)
+            for index, device in enumerate(self._devices)
+            if device.id == self._ask_buttons[0]
+        )
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            buttons = _parse_buttons(user_input, errors)
+            if not errors:
+                self._devices[index] = replace(device, buttons=buttons)
+                self._ask_buttons.pop(0)
+                return await self._async_ask_buttons_or_save()
+            values = user_input
+        else:
+            values = {
+                CONF_CONFIRM: all(button.confirm for button in device.buttons),
+            }
+            for button in device.buttons:
+                values[f"{button.id}_label"] = button.label
+                values[f"{button.id}_entity"] = button.entity_id
+
+        schema: dict[Any, Any] = {}
+        # Unlike `domain`, a `filter` is only for the list on the screen.
+        for number in range(1, MAX_ITEM_BUTTONS + 1):
+            schema[probatio.Optional(f"button_{number}_label")] = TextSelector()
+            schema[probatio.Optional(f"button_{number}_entity")] = EntitySelector(
+                EntitySelectorConfig(domain=list(PRESS_SERVICES))
+            )
+        schema[probatio.Required(CONF_CONFIRM, default=True)] = BooleanSelector()
+        state = self.hass.states.get(device.entity_id)
+        name = device.name or (state.name if state else device.entity_id)
+        return self.async_show_form(
+            step_id="buttons",
+            data_schema=self.add_suggested_values_to_schema(
+                probatio.Schema(schema), values
+            ),
+            description_placeholders={
+                "limit": str(MAX_ITEM_BUTTON_LABEL),
+                "name": _safe_name(name),
+            },
+            errors=errors,
+            last_step=len(self._ask_buttons) == 1,
         )
 
     @callback

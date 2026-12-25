@@ -23,7 +23,7 @@ from homeassistant.config_entries import (
     FlowType,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
@@ -676,3 +676,259 @@ async def test_too_many_devices(
     )
     assert len({device["id"] for device in result["data"]["devices"]}) == 12
     await settle()
+
+
+def values_of(flow: Any) -> dict[str, Any]:
+    """Return what the fields of a form are filled with."""
+    return {
+        str(key): (key.description or {}).get("suggested_value")
+        for key in flow["data_schema"].schema
+        if (key.description or {}).get("suggested_value") is not None
+    }
+
+
+async def test_buttons(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle
+) -> None:
+    """Give devices buttons, change them, and take them away."""
+    # Options of a version without buttons.
+    old = {"id": "pc", "entity_id": "switch.office_pc", "name": "PC", "icon": "pc"}
+    entry = await set_up(old, ("ac", "climate.ac"), ("lamp", "light.lamp"))
+    for entity_id in ("switch.office_pc", "climate.ac", "light.lamp"):
+        hass.states.async_set(entity_id, "on")
+    options = hass.config_entries.options
+    plain = {"icon": "auto"}
+
+    async def _names(devices: list[str], **answers: Any) -> Any:
+        flow = await options.async_init(entry.entry_id)
+        flow = await options.async_configure(flow["flow_id"], {"devices": devices})
+        assert flow["step_id"] == "names"
+        fields = {
+            str(key): [str(field) for field in value.schema.schema]
+            for key, value in flow["data_schema"].schema.items()
+        }
+        for number, entity_id in enumerate(devices, 1):
+            can_have_buttons = "buttons" in fields[f"device_{number}"]
+            assert can_have_buttons is (entity_id != "climate.ac")
+        return await options.async_configure(flow["flow_id"], answers)
+
+    # Without a tick nothing changes, also not in what is stored.
+    three = ["switch.office_pc", "climate.ac", "light.lamp"]
+    named = {"name": "PC", "icon": "pc"}
+    result = await _names(three, device_1=named, device_2=plain, device_3=plain)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options["devices"][0] == old
+    await settle()
+
+    # Two devices, one after the other.
+    ticked = {"buttons": True}
+    flow = await _names(
+        three, device_1=named | ticked, device_2=plain, device_3=plain | ticked
+    )
+    assert (flow["step_id"], flow["last_step"]) == ("buttons", False)
+    assert flow["description_placeholders"] == {"limit": "16", "name": "PC"}
+    assert values_of(flow) == {"confirm": True}
+    flow = await options.async_configure(
+        flow["flow_id"],
+        {
+            "button_1_label": " Hibernate ",
+            "button_1_entity": "button.hibernate",
+            "button_2_label": "Shut down",
+            "button_2_entity": "script.shut_down",
+        },
+    )
+    assert (flow["step_id"], flow["last_step"]) == ("buttons", True)
+    assert flow["description_placeholders"]["name"] == "lamp"
+    assert values_of(flow) == {"confirm": True}
+    result = await options.async_configure(
+        flow["flow_id"],
+        {
+            "button_2_label": "Movie",
+            "button_2_entity": "scene.movie",
+            "confirm": False,
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await settle()
+    hibernate = {"id": "button_1", "label": "Hibernate", "confirm": True}
+    shut_down = {"id": "button_2", "label": "Shut down", "confirm": True}
+    movie = {"id": "button_2", "label": "Movie", "confirm": False}
+    assert [item.get("buttons") for item in tv.panel["items"]] == [
+        [hibernate, shut_down],
+        None,
+        [movie],
+    ]
+
+    # Another order and name, another device, and one button less: ids stay.
+    flow = await _names(
+        ["light.lamp", "fan.new", "switch.office_pc"],
+        device_1={"name": "Light", "icon": "lamp"} | ticked,
+        device_2=plain,
+        device_3=plain | ticked,
+    )
+    assert values_of(flow) == {
+        "button_2_label": "Movie",
+        "button_2_entity": "scene.movie",
+        "confirm": False,
+    }
+    flow = await options.async_configure(flow["flow_id"], values_of(flow))
+    values = values_of(flow)
+    assert values == {
+        "button_1_label": "Hibernate",
+        "button_1_entity": "button.hibernate",
+        "button_2_label": "Shut down",
+        "button_2_entity": "script.shut_down",
+        "confirm": True,
+    }
+    del values["button_1_label"], values["button_1_entity"]
+    await options.async_configure(flow["flow_id"], values)
+    await settle()
+    assert [(item["name"], item.get("buttons")) for item in tv.panel["items"]] == [
+        ("Light", [movie]),
+        ("fan.new", None),
+        ("office pc", [shut_down]),
+    ]
+
+    # Without its tick, and without anything filled in, the switch is back.
+    flow = await _names(
+        ["light.lamp", "switch.office_pc"],
+        device_1=plain | {"buttons": False},
+        device_2=plain | ticked,
+    )
+    await options.async_configure(flow["flow_id"], {"confirm": True})
+    await settle()
+    assert ["buttons" in item for item in tv.panel["items"]] == [False, False]
+    assert ["buttons" in device for device in entry.options["devices"]] == [False] * 2
+
+
+async def test_removed_device_forgets_its_buttons(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle
+) -> None:
+    """A device that is chosen again later starts without buttons."""
+    button = {"id": "button_1", "label": "Off", "entity_id": "script.a"}
+    entry = await set_up(
+        {"id": "pc", "entity_id": "switch.office_pc", "buttons": [button]},
+        ("lamp", "light.lamp"),
+    )
+    options = hass.config_entries.options
+    for devices in (["light.lamp"], ["light.lamp", "switch.office_pc"]):
+        flow = await options.async_init(entry.entry_id)
+        flow = await options.async_configure(flow["flow_id"], {"devices": devices})
+        # The fields are filled in as Home Assistant offers them.
+        result = await options.async_configure(
+            flow["flow_id"], {f"device_{n}": {} for n in range(1, len(devices) + 1)}
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert "script.a" not in str(entry.options)
+        await settle()
+
+
+@pytest.mark.parametrize(
+    ("values", "errors"),
+    [
+        ({"button_1_label": "Off"}, {"button_1_entity": "button_without_entity"}),
+        ({"button_2_label": "Off"}, {"button_2_entity": "button_without_entity"}),
+        (
+            {"button_1_entity": "script.a"},
+            {"button_1_label": "button_without_label"},
+        ),
+        (
+            {"button_2_entity": "script.a", "button_2_label": "  "},
+            {"button_2_label": "button_without_label"},
+        ),
+        (
+            {"button_1_label": "x" * 17, "button_1_entity": "script.a"},
+            {"button_1_label": "button_label_too_long"},
+        ),
+        # An emoji counts for two on the TV.
+        (
+            {"button_1_label": "x" * 15 + "💤", "button_2_entity": "script.a"},
+            {
+                "button_1_label": "button_label_too_long",
+                "button_1_entity": "button_without_entity",
+                "button_2_label": "button_without_label",
+            },
+        ),
+    ],
+)
+async def test_buttons_with_errors(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    values: dict[str, Any],
+    errors: dict[str, str],
+) -> None:
+    """The error is at its field, and everything typed is still there."""
+    hass.states.async_set("switch.office_pc", "on")
+    stored = {"id": "button_1", "label": "Old", "entity_id": "button.old"}
+    entry = await set_up(
+        {"id": "pc", "entity_id": "switch.office_pc", "buttons": [stored]}
+    )
+    options = hass.config_entries.options
+    flow = await options.async_init(entry.entry_id)
+    flow = await options.async_configure(
+        flow["flow_id"], {"devices": ["switch.office_pc"]}
+    )
+    flow = await options.async_configure(flow["flow_id"], {"device_1": {}})
+    assert flow["step_id"] == "buttons"
+    values = {**values, "confirm": False}
+    flow = await options.async_configure(flow["flow_id"], values)
+    assert flow["errors"] == errors
+    assert values_of(flow) == values
+    assert entry.options["devices"][0]["buttons"] == [stored]
+
+    result = await options.async_configure(
+        flow["flow_id"],
+        {"button_1_label": "x" * 16, "button_1_entity": "script.a", "confirm": False},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await settle()
+    assert tv.panel["items"][0]["buttons"] == [
+        {"id": "button_1", "label": "x" * 16, "confirm": False}
+    ]
+
+
+async def test_button_can_not_run_anything_else(
+    hass: HomeAssistant, set_up: SetUp
+) -> None:
+    """Only what can be run without questions, also when the list is passed by."""
+    entry = await set_up(("pc", "switch.office_pc"))
+    options = hass.config_entries.options
+    flow = await options.async_init(entry.entry_id)
+    flow = await options.async_configure(
+        flow["flow_id"], {"devices": ["switch.office_pc"]}
+    )
+    flow = await options.async_configure(
+        flow["flow_id"], {"device_1": {"buttons": True}}
+    )
+    with pytest.raises(InvalidData):
+        await options.async_configure(
+            flow["flow_id"], {"button_1_label": "Off", "button_1_entity": "lock.door"}
+        )
+
+
+async def test_light_with_buttons_that_became_dimmable(
+    hass: HomeAssistant, set_up: SetUp
+) -> None:
+    """Its buttons are not shown any more, but can still be removed."""
+    hass.states.async_set("light.a", "on", {"supported_color_modes": ["brightness"]})
+    button = {"id": "button_1", "label": "Off", "entity_id": "script.a"}
+    entry = await set_up(
+        {"id": "a", "entity_id": "light.a", "buttons": [button]}, ("b", "light.b")
+    )
+    hass.states.async_set("light.b", "on", {"supported_color_modes": ["brightness"]})
+    options = hass.config_entries.options
+    flow = await options.async_init(entry.entry_id)
+    flow = await options.async_configure(
+        flow["flow_id"], {"devices": ["light.a", "light.b"]}
+    )
+    first, second = flow["data_schema"].schema.values()
+    assert "buttons" in first.schema.schema
+    assert first.options["collapsed"] is False
+    assert "buttons" not in second.schema.schema
+    assert second.options["collapsed"] is True
+    await options.async_configure(
+        flow["flow_id"], {"device_1": {"buttons": False}, "device_2": {}}
+    )
+    assert "script.a" not in str(entry.options)

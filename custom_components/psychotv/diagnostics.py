@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant, split_entity_id
 
 from .const import CONF_KEY_HA, CONF_MEDIA_PLAYER, ICON_AUTO
 from .coordinator import PsychoTvConfigEntry
-from .panel import device_kind, is_available
+from .panel import can_press, device_kind, is_available
 
 
 async def async_get_config_entry_diagnostics(
@@ -33,6 +33,14 @@ async def async_get_config_entry_diagnostics(
         devices.append(
             {
                 "available": is_available(state),
+                "buttons": [
+                    {
+                        "available": can_press(hass.states.get(button.entity_id)),
+                        "confirm": button.confirm,
+                        "domain": split_entity_id(button.entity_id)[0],
+                    }
+                    for button in device.buttons
+                ],
                 "domain": split_entity_id(device.entity_id)[0],
                 "icon": device.icon,
                 "icon_chosen": device.icon != ICON_AUTO,

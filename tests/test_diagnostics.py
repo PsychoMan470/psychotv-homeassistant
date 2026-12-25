@@ -21,7 +21,19 @@ async def test_diagnostics(
     """What people attach to a public issue says nothing about their home."""
     hass.states.async_set("switch.secret_room", "on")
     entry = await set_up(
-        {"id": "secret-panel", "entity_id": "switch.secret_room", "name": "Secret name"}
+        {
+            "id": "secret-panel",
+            "entity_id": "switch.secret_room",
+            "name": "Secret name",
+            "buttons": [
+                {
+                    "id": "secret-button",
+                    "label": "Secret label",
+                    "entity_id": "script.secret_script",
+                    "confirm": True,
+                }
+            ],
+        }
     )
     await entry.runtime_data.panel.async_set_chip("secret-chip", "Secret text", "ok")
     await tv.play(web, "playing", title="Secret title", image="https://secret.example")
@@ -40,6 +52,9 @@ async def test_diagnostics(
         assert secret.lower() not in text
     assert result["tv"]["playing"]["state"] == "playing"
     assert result["devices"][0]["kind"] == "switch"
+    assert result["devices"][0]["buttons"] == [
+        {"available": False, "confirm": True, "domain": "script"}
+    ]
     await hass.config_entries.async_unload(entry.entry_id)
     assert await async_get_config_entry_diagnostics(hass, entry)
 

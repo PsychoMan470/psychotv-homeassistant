@@ -9,7 +9,7 @@ import hashlib
 import logging
 import math
 import time
-from typing import Any
+from typing import Any, Self
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.components.climate import (
@@ -55,6 +55,7 @@ from homeassistant.util import dt as dt_util
 
 from .client import PsychoTvError, Refused, encode_body
 from .const import (
+    CONF_BUTTONS,
     CONF_DEVICES,
     CONF_MEDIA_PLAYER,
     ICON_AUTO,
@@ -99,6 +100,18 @@ class Kind(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class PanelButton:
+    """A button that a device has on the TV while it is on."""
+
+    # What the TV knows the button by. It says nothing about the entity.
+    id: str
+    label: str
+    entity_id: str
+    # The TV asks "Sure?" first.
+    confirm: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class PanelDevice:
     """A device the user chose. This is also how it is stored in the options."""
 
@@ -108,10 +121,22 @@ class PanelDevice:
     # Empty: the name in Home Assistant.
     name: str = ""
     icon: str = ICON_AUTO
+    buttons: tuple[PanelButton, ...] = ()
 
-    def as_dict(self) -> dict[str, str]:
+    @classmethod
+    def from_dict(cls, stored: Mapping[str, Any]) -> Self:
+        """Return a device that was stored, also by a version without buttons."""
+        buttons = tuple(
+            PanelButton(**button) for button in stored.get(CONF_BUTTONS, [])
+        )
+        return cls(**{**stored, CONF_BUTTONS: buttons})
+
+    def as_dict(self) -> dict[str, Any]:
         """Return the device as it is stored."""
-        return asdict(self)
+        stored = asdict(self)
+        if buttons := stored.pop(CONF_BUTTONS):
+            stored[CONF_BUTTONS] = list(buttons)
+        return stored
 
 
 class TooManyChips(Exception):
@@ -151,6 +176,22 @@ def device_kind(entity_id: str, state: State | None) -> Kind:
 def is_available(state: State | None) -> bool:
     """Tell if the device has a state that means something."""
     return state is not None and state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+
+
+def can_press(state: State | None) -> bool:
+    """Tell if what a button runs is there. Never pressed is "unknown", and fine."""
+    return state is not None and state.state != STATE_UNAVAILABLE
+
+
+def shown_buttons(device: PanelDevice, state: State | None) -> tuple[PanelButton, ...]:
+    """Return the buttons the TV shows right now instead of the switch."""
+    if (
+        state is None
+        or state.state != STATE_ON
+        or device_kind(device.entity_id, state) is not Kind.SWITCH
+    ):
+        return ()
+    return device.buttons
 
 
 def _number(value: object) -> float | None:
@@ -272,7 +313,7 @@ def _build_item(
         value = texts["on" if state.state == STATE_ON else "off"]
 
     name = device.name or (state and state.name) or device.entity_id
-    item = {
+    item: dict[str, Any] = {
         "id": device.id,
         "name": shorten(one_line(name), MAX_ITEM_NAME),
         "kind": kind.value,
@@ -282,6 +323,11 @@ def _build_item(
     }
     if device.icon != ICON_AUTO:
         item["icon"] = device.icon
+    if buttons := shown_buttons(device, state):
+        item["buttons"] = [
+            {"id": button.id, "label": button.label, "confirm": button.confirm}
+            for button in buttons
+        ]
     return item
 
 
@@ -321,7 +367,7 @@ class HomePanel:
         self._store = store
         self._sleep_timer = sleep_timer
         self.devices = {
-            device["id"]: PanelDevice(**device)
+            device["id"]: PanelDevice.from_dict(device)
             for device in entry.options.get(CONF_DEVICES, [])
         }
         self._unreadable: set[str] = set()
@@ -337,7 +383,14 @@ class HomePanel:
         """Follow the devices, the TV and the sleep timer."""
         entry = self._entry
         entity_ids = [device.entity_id for device in self.devices.values()]
-        followed = {*entity_ids}
+        followed = {
+            *entity_ids,
+            *(
+                button.entity_id
+                for device in self.devices.values()
+                for button in device.buttons
+            ),
+        }
         if player := entry.options.get(CONF_MEDIA_PLAYER):
             followed.add(player)
 
@@ -438,14 +491,22 @@ class HomePanel:
     def _async_entity_renamed(
         self, event: Event[er.EventEntityRegistryUpdatedData]
     ) -> None:
-        """Follow a device that got another entity id."""
+        """Follow a device, or what a button runs, that got another entity id."""
         data = event.data
         if data["action"] != "update" or "old_entity_id" not in data:
             return
         old, new = data["old_entity_id"], data["entity_id"]
+
+        def _renamed(stored: dict[str, Any]) -> dict[str, Any]:
+            return (
+                {**stored, "entity_id": new} if stored["entity_id"] == old else stored
+            )
+
         options = {**self._entry.options}
         options[CONF_DEVICES] = [
-            {**device, "entity_id": new} if device["entity_id"] == old else device
+            {**_renamed(device), CONF_BUTTONS: [*map(_renamed, device[CONF_BUTTONS])]}
+            if CONF_BUTTONS in device
+            else _renamed(device)
             for device in options.get(CONF_DEVICES, [])
         ]
         if options.get(CONF_MEDIA_PLAYER) == old:

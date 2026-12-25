@@ -850,6 +850,123 @@ async def test_renamed_entity(
     assert [(item["id"], item["text"]) for item in tv.panel["items"]] == [("a", "Off")]
 
 
+PC = {
+    "id": "pc",
+    "entity_id": "switch.office_pc",
+    "buttons": [
+        {
+            "id": "button_1",
+            "label": "Hibernate",
+            "entity_id": "button.hibernate",
+            "confirm": False,
+        },
+        {
+            "id": "button_2",
+            "label": "Shut down",
+            "entity_id": "script.shut_down",
+            "confirm": True,
+        },
+    ],
+}
+
+
+async def test_buttons_while_on(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle
+) -> None:
+    """The buttons are only there while the device is on. The rest never changes."""
+    hass.states.async_set("switch.office_pc", "on")
+    await set_up(PC)
+    assert tv.panel
+    (item,) = tv.panel["items"]
+    # What the buttons run is not said.
+    assert item == {
+        "id": "pc",
+        "name": "office pc",
+        "kind": "switch",
+        "on": True,
+        "text": "On",
+        "level": "ok",
+        "buttons": [
+            {"id": "button_1", "label": "Hibernate", "confirm": False},
+            {"id": "button_2", "label": "Shut down", "confirm": True},
+        ],
+    }
+    for state in ("off", "unavailable", "unknown"):
+        hass.states.async_set("switch.office_pc", state)
+        await settle()
+        (item,) = tv.panel["items"]
+        assert (item["on"], "buttons" in item) == (False, False)
+        hass.states.async_set("switch.office_pc", "on")
+        await settle()
+        assert len(tv.panel["items"][0]["buttons"]) == 2
+    hass.states.async_remove("switch.office_pc")
+    await settle()
+    assert "buttons" not in tv.panel["items"][0]
+
+
+@pytest.mark.parametrize(
+    ("entity_id", "attributes", "shown"),
+    [
+        ("fan.a", {}, True),
+        ("input_boolean.a", {}, True),
+        ("light.a", {"supported_color_modes": ["onoff"]}, True),
+        ("light.a", {"supported_color_modes": ["brightness"]}, False),
+    ],
+)
+async def test_buttons_of_other_devices(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    entity_id: str,
+    attributes: dict[str, Any],
+    shown: bool,
+) -> None:
+    """Everything that is only on or off can have buttons."""
+    hass.states.async_set(entity_id, "on", attributes)
+    await set_up({**PC, "entity_id": entity_id})
+    assert tv.panel
+    assert ("buttons" in tv.panel["items"][0]) is shown
+
+
+async def test_renamed_button(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """What a button runs can get another entity id too."""
+    for domain, name in (("switch", "office_pc"), ("button", "hibernate")):
+        entity_registry.async_get_or_create(
+            domain, "test", name, suggested_object_id=name
+        )
+    hass.states.async_set("switch.office_pc", "on")
+    entry = await set_up(PC, ("a", "switch.a"))
+    entity_registry.async_update_entity(
+        "button.hibernate", new_entity_id="button.sleep"
+    )
+    await settle()
+    hibernate, shut_down = PC["buttons"]
+    buttons = [{**hibernate, "entity_id": "button.sleep"}, shut_down]
+    assert entry.options["devices"] == [
+        {**PC, "buttons": buttons},
+        {"id": "a", "entity_id": "switch.a"},
+    ]
+    # The device itself is renamed as before, and keeps its buttons.
+    entity_registry.async_update_entity(
+        "switch.office_pc", new_entity_id="switch.other"
+    )
+    hass.states.async_set("switch.other", "on")
+    await settle()
+    assert entry.options["devices"][0] == {
+        **PC,
+        "entity_id": "switch.other",
+        "buttons": buttons,
+    }
+    assert tv.panel
+    assert len(tv.panel["items"][0]["buttons"]) == 2
+
+
 async def test_address_the_tv_refuses(
     hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle
 ) -> None:
