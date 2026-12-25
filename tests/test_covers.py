@@ -6,6 +6,7 @@ import gzip
 from typing import Any
 from unittest.mock import patch
 
+import aiohttp
 from aiohttp import web as aiohttp_web
 import pytest
 
@@ -403,3 +404,63 @@ async def test_name_of_home_assistant_that_takes_long(
         patch("aiohttp.resolver.AsyncResolver.resolve", _never),
     ):
         assert (await get_cover(f"http://{SERVER}/a.jpg"))[0] == 200
+
+
+@pytest.mark.parametrize("second", ["127.0.0.9", "192.0.2.10", "169.254.1.1"])
+async def test_name_that_changes_its_answer(
+    hass: HomeAssistant, server: MediaServer, get_cover: GetCover, second: str
+) -> None:
+    """What was checked is what is asked, whatever the name says after that."""
+    answers = [SERVER, second, second, second]
+    contacted: list[str] = []
+    connect = aiohttp.connector.aiohappyeyeballs.start_connection
+
+    async def _resolve(
+        _self: Any, host: str, port: int = 0, family: int = 0
+    ) -> list[dict[str, Any]]:
+        if host != "cover.example":
+            raise OSError("Unknown name")
+        return [
+            {
+                "hostname": host,
+                "host": answers.pop(0),
+                "port": port,
+                "family": family,
+                "proto": 0,
+                "flags": 0,
+            }
+        ]
+
+    async def _connect(addr_infos: Any, **options: Any) -> Any:
+        contacted.extend(info[4][0] for info in addr_infos)
+        return await connect(addr_infos, **options)
+
+    # Every answer counts only once, like with a server that wants to cheat.
+    with (
+        patch("aiohttp.resolver.AsyncResolver.resolve", _resolve),
+        patch("aiohttp.connector.aiohappyeyeballs.start_connection", _connect),
+        patch("aiohttp.connector._DNSCacheTable.expired", return_value=True),
+    ):
+        first = await get_cover("http://cover.example:8123/a.jpg")
+        assert (first[0], len(answers), SERVER in contacted) == (200, 3, True)
+        assert (await get_cover("http://cover.example:8123/b.jpg"))[0] == 404
+    assert server.requests == ["cover.example:8123/a.jpg"]
+    assert second not in contacted
+
+
+async def test_what_the_server_sees(server: MediaServer, get_cover: GetCover) -> None:
+    """It is asked like by any other program, and gets nothing of anyone else."""
+    seen: list[dict[str, str]] = []
+
+    def _answer(request: aiohttp_web.Request) -> aiohttp_web.Response:
+        seen.append(dict(request.headers))
+        response = aiohttp_web.Response(body=JPEG, content_type="image/jpeg")
+        response.set_cookie("who", "you")
+        return response
+
+    server.handler = _answer
+    for name in "ab":
+        assert (await get_cover(f"http://{SERVER}:8096/{name}.jpg"))[0] == 200
+    assert [headers["Host"] for headers in seen] == [f"{SERVER}:8096"] * 2
+    assert all("Cookie" not in headers for headers in seen)
+    assert seen[0]["User-Agent"].startswith("HomeAssistant/")

@@ -6,18 +6,24 @@ server on the same machine is fine: everyone on the network can reach that anywa
 """
 
 import asyncio
+from collections.abc import Callable
 from http import HTTPStatus
 import logging
+import socket
+from typing import TYPE_CHECKING, override
 
 import aiohttp
+from aiohttp.abc import AbstractResolver, ResolveResult
 from yarl import URL
 
 from homeassistant.components import network
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import (
+    SERVER_SOFTWARE,
     HomeAssistantTCPConnector,
     async_get_clientsession,
 )
+from homeassistant.util import ssl as ssl_util
 
 from .addresses import is_usable_host, normal_host, parse_ip, web_host
 from .const import MAX_PICTURE_BYTES
@@ -50,7 +56,7 @@ def is_usable_cover(hass: HomeAssistant, address: str | URL, own_url: str) -> bo
         and _can_have_covers(host)
         and not (
             host == normal_host(URL(own_url).host or "")
-            and _is_own_port(hass, URL(address), own_url)
+            and _is_own_port(hass, URL(address).port, own_url)
         )
     )
 
@@ -61,12 +67,12 @@ def _can_have_covers(host: str) -> bool:
     return is_usable_host(host) and not (ip is not None and ip.is_link_local)
 
 
-def _is_own_port(hass: HomeAssistant, url: URL, own_url: str) -> bool:
-    """Tell if Home Assistant answers at the port of the address.
+def _is_own_port(hass: HomeAssistant, port: int | None, own_url: str) -> bool:
+    """Tell if Home Assistant answers at this port.
 
     The two differ when something passes the requests on, like Docker or a proxy.
     """
-    return url.port in (hass.http.server_port, URL(own_url).port)
+    return port in (hass.http.server_port, URL(own_url).port)
 
 
 async def async_fetch_cover(
@@ -78,61 +84,101 @@ async def async_fetch_cover(
             return await _async_fetch(hass, URL(address), own_url)
     except (_NoCover, aiohttp.ClientError, OSError, ValueError) as err:
         # The address can hold a token, so it is not logged.
-        _LOGGER.debug("No cover: %s: %s", type(err).__name__, _reason(err))
+        reason = str(err) if isinstance(err, _NoCover) else ""
+        _LOGGER.debug("No cover: %s: %s", type(err).__name__, reason)
         return None
 
 
-def _reason(err: Exception) -> str:
-    """Return what may be logged about an error."""
-    return str(err) if isinstance(err, _NoCover) else ""
+class _CheckedResolver(AbstractResolver):
+    """Looks up names, and refuses the ones that lead to Home Assistant.
+
+    The connection uses what this returns. Looking up a name to check it, and again to
+    connect, could give two answers.
+    """
+
+    def __init__(
+        self,
+        connector: HomeAssistantTCPConnector,
+        is_refused: Callable[[str, int | None], bool],
+    ) -> None:
+        """Set up the resolver.
+
+        Args:
+            connector: The one of Home Assistant, it knows how to look up names.
+            is_refused: Tells if an IP address and port must not be asked.
+        """
+        self._connector = connector
+        self._is_refused = is_refused
+
+    @override
+    async def resolve(
+        self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
+    ) -> list[ResolveResult]:
+        """Return the addresses of a name, with the port they are for."""
+        results = await self._connector.async_resolve_host(host)
+        if any(self._is_refused(result["host"], port) for result in results):
+            raise OSError("The name leads to Home Assistant")
+        return [{**result, "port": port} for result in results]
+
+    @override
+    async def close(self) -> None:
+        """Nothing to close, the connector stays."""
 
 
 async def _async_fetch(
     hass: HomeAssistant, url: URL, own_url: str
 ) -> tuple[bytes, str]:
     """Follow the address to a picture and read it."""
-    session = async_get_clientsession(hass)
-    own_ips = await _async_own_ips(hass, session, own_url)
-    for _ in range(_MAX_REDIRECTS + 1):
-        if not is_usable_cover(hass, url, own_url):
-            raise _NoCover("The address is not allowed")
-        is_own_port = _is_own_port(hass, url, own_url)
-        for host in await _async_look_up(session, normal_host(url.host or "")):
-            if not _can_have_covers(host) or (is_own_port and host in own_ips):
-                raise _NoCover("The address leads to Home Assistant")
+    shared = async_get_clientsession(hass).connector
+    if TYPE_CHECKING:
+        assert isinstance(shared, HomeAssistantTCPConnector)
+    own_ips = await _async_own_ips(hass, shared, own_url)
 
-        async with session.get(url, allow_redirects=False) as response:
-            if response.status in _REDIRECTS:
+    def _is_refused(ip: str, port: int | None) -> bool:
+        host = normal_host(ip)
+        return not _can_have_covers(host) or (
+            host in own_ips and _is_own_port(hass, port, own_url)
+        )
+
+    async with aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(
+            resolver=_CheckedResolver(shared, _is_refused),
+            ssl=ssl_util.get_default_context(),
+        ),
+        cookie_jar=aiohttp.DummyCookieJar(),
+        headers={aiohttp.hdrs.USER_AGENT: SERVER_SOFTWARE},
+    ) as session:
+        for _ in range(_MAX_REDIRECTS + 1):
+            host = normal_host(url.host or "")
+            # Only names go through the resolver.
+            if not is_usable_cover(hass, url, own_url) or (
+                parse_ip(host) is not None and _is_refused(host, url.port)
+            ):
+                raise _NoCover("The address is not allowed")
+            async with session.get(url, allow_redirects=False) as response:
+                if response.status not in _REDIRECTS:
+                    return await _async_read(response)
                 url = url.join(URL(response.headers.get(aiohttp.hdrs.LOCATION, "")))
-                continue
-            if response.status != HTTPStatus.OK:
-                raise _NoCover(f"Answer {response.status}")
-            content_type = picture_type(response.headers.get(aiohttp.hdrs.CONTENT_TYPE))
-            if content_type is None:
-                raise _NoCover("Not a picture")
-            content = bytearray()
-            async for chunk in response.content.iter_chunked(64 * 1024):
-                content += chunk
-                if len(content) > MAX_PICTURE_BYTES:
-                    raise _NoCover("The picture is too large")
-            return bytes(content), content_type
     raise _NoCover("Too many redirects")
 
 
-async def _async_look_up(session: aiohttp.ClientSession, host: str) -> set[str]:
-    """Return the IP addresses of a host, the way the session looks them up."""
-    if parse_ip(host) is not None or not isinstance(
-        connector := session.connector, HomeAssistantTCPConnector
-    ):
-        return {host}
-    return {
-        normal_host(result["host"])
-        for result in await connector.async_resolve_host(host)
-    }
+async def _async_read(response: aiohttp.ClientResponse) -> tuple[bytes, str]:
+    """Read the picture, up to the limit."""
+    if response.status != HTTPStatus.OK:
+        raise _NoCover(f"Answer {response.status}")
+    content_type = picture_type(response.headers.get(aiohttp.hdrs.CONTENT_TYPE))
+    if content_type is None:
+        raise _NoCover("Not a picture")
+    content = bytearray()
+    async for chunk in response.content.iter_chunked(64 * 1024):
+        content += chunk
+        if len(content) > MAX_PICTURE_BYTES:
+            raise _NoCover("The picture is too large")
+    return bytes(content), content_type
 
 
 async def _async_own_ips(
-    hass: HomeAssistant, session: aiohttp.ClientSession, own_url: str
+    hass: HomeAssistant, connector: HomeAssistantTCPConnector, own_url: str
 ) -> set[str]:
     """Return the IP addresses of Home Assistant's machine."""
     ips = {
@@ -142,8 +188,9 @@ async def _async_own_ips(
     }
     try:
         async with asyncio.timeout(_OWN_NAME_TIMEOUT):
-            ips |= await _async_look_up(session, normal_host(URL(own_url).host or ""))
+            results = await connector.async_resolve_host(URL(own_url).host or "")
     except OSError, aiohttp.ClientError:
         # The name works for the TV only. The adapters are known anyway.
         _LOGGER.debug("The name of Home Assistant was not found")
-    return ips
+        return ips
+    return ips | {normal_host(result["host"]) for result in results}
