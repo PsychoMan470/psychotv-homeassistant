@@ -1,5 +1,6 @@
 """Pairing, choosing devices and repairing the connection."""
 
+import asyncio
 from ipaddress import ip_address
 from typing import Any
 from unittest.mock import patch
@@ -18,17 +19,26 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from .conftest import HA_URL, Settle, SetUp
 from .simulated_tv import SimulatedTv
 
 HOST = "127.0.0.1"
+# Addresses on the home network that lead to the simulated TV.
+ANNOUNCED = "192.0.2.21"
+MOVED = "192.0.2.22"
+
+
+@pytest.fixture(autouse=True)
+def on_the_network(routes: dict[str, int | None]) -> None:
+    """Let the TV answer at these addresses."""
+    routes[ANNOUNCED] = routes[MOVED] = None
 
 
 def announcement(
-    tv: SimulatedTv, host: str = HOST, **properties: str
+    tv: SimulatedTv, host: str = ANNOUNCED, **properties: str
 ) -> ZeroconfServiceInfo:
     """Return what the TV announces."""
     address = ip_address(host)
@@ -119,10 +129,15 @@ async def test_discovered(hass: HomeAssistant, tv: SimulatedTv, settle: Settle) 
 @pytest.mark.parametrize(
     ("host", "properties", "reason"),
     [
-        (HOST, {"id": "../../x"}, "not_supported"),
-        (HOST, {"v": "2"}, "not_supported"),
+        (ANNOUNCED, {"id": "../../x"}, "not_supported"),
+        (ANNOUNCED, {"v": "2"}, "not_supported"),
+        (ANNOUNCED, {"pairing": "0"}, "pairing_closed"),
         ("2001:db8::1", {}, "not_supported"),
-        (HOST, {"pairing": "0"}, "pairing_closed"),
+        ("127.0.0.1", {}, "not_supported"),
+        ("0.0.0.0", {}, "not_supported"),
+        ("224.0.0.1", {}, "not_supported"),
+        ("255.255.255.255", {}, "not_supported"),
+        ("8.8.8.8", {}, "not_supported"),
     ],
 )
 async def test_announcements_that_are_not_used(
@@ -287,9 +302,15 @@ async def test_ignored_tv(hass: HomeAssistant, tv: SimulatedTv) -> None:
     assert result["reason"] == "already_configured"
 
 
-async def test_new_address(hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp) -> None:
+async def test_new_address(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    routes: dict[str, int | None],
+) -> None:
     """A known TV is followed to a new address, after it proved who it is."""
     entry = await set_up()
+    # The address the TV had. Nobody answers there now.
     hass.config_entries.async_update_entry(
         entry, data={**entry.data, "host": "192.0.2.77"}
     )
@@ -305,8 +326,111 @@ async def test_new_address(hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp) 
     tv.replace_id = None
     await start(hass, SOURCE_ZEROCONF, announcement(tv))
     await hass.async_block_till_done()
-    assert entry.data["host"] == HOST
+    assert entry.data["host"] == ANNOUNCED
     assert entry.state is ConfigEntryState.LOADED
+
+    # It moves again, and another device got its old address.
+    other = SimulatedTv(tv_id="e" * 32, key_ha=b"\x44" * 32, key_tv=b"\x55" * 32)
+    await other.start()
+    routes[ANNOUNCED] = other.port
+    await start(hass, SOURCE_ZEROCONF, announcement(tv, MOVED))
+    await hass.async_block_till_done()
+    await other.stop()
+    assert other.answers
+    assert entry.data["host"] == MOVED
+
+
+@pytest.mark.parametrize("refused", [False, True])
+async def test_device_that_passes_everything_on(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, refused: bool
+) -> None:
+    """A TV that still answers where it was has not moved, whoever says so."""
+    entry = await set_up()
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, "host": ANNOUNCED}
+    )
+    tv.answers.clear()
+    if refused:
+        tv.refuse = lambda _target, _body: True
+    # The answers at this address are signed right too.
+    result = await start(hass, SOURCE_ZEROCONF, announcement(tv, MOVED))
+    await hass.async_block_till_done()
+    assert result["reason"] == "already_configured"
+    assert entry.data["host"] == ANNOUNCED
+    # The other address was not even asked.
+    assert tv.answers == [400 if refused else 200]
+
+
+async def test_two_tvs_at_the_same_time(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    settle: Settle,
+    web: Any,
+    routes: dict[str, int | None],
+) -> None:
+    """Two TVs are paired and used together, and nothing gets mixed up."""
+    other = SimulatedTv(tv_id="e" * 32, name="Bedroom TV")
+    await other.start()
+    try:
+        routes[MOVED] = other.port
+        flows = [
+            await start(hass, SOURCE_ZEROCONF, announcement(tv)),
+            await start(hass, SOURCE_ZEROCONF, announcement(other, MOVED)),
+        ]
+        assert [flow["reason"] for flow in flows] == ["pairing_closed"] * 2
+        codes = [tv.open_pairing(), other.open_pairing()]
+        flows = [
+            await start(hass, SOURCE_ZEROCONF, announcement(tv)),
+            await start(hass, SOURCE_ZEROCONF, announcement(other, MOVED)),
+        ]
+        # The code of one TV doesn't open the other.
+        wrong = await answer(hass, flows[1], code=codes[0])
+        assert wrong["errors"] == {"code": "wrong_code"}
+        results = await asyncio.gather(
+            *(
+                answer(hass, flow, code=code)
+                for flow, code in zip(flows, codes, strict=True)
+            )
+        )
+        await settle()
+        assert [result["type"] for result in results] == (
+            [FlowResultType.CREATE_ENTRY] * 2
+        )
+        assert tv.key_ha != other.key_ha
+        assert tv.webhook_id != other.webhook_id
+
+        await asyncio.gather(
+            tv.play(web, "playing", title="A film"),
+            other.play(web, "paused", title="A song"),
+        )
+        await settle()
+        players = {
+            state.name: (state.state, state.attributes["media_title"])
+            for state in hass.states.async_all("media_player")
+        }
+        assert players == {
+            tv.name: ("playing", "A film"),
+            other.name: ("paused", "A song"),
+        }
+        # A message for one is not taken for the other.
+        body = b'{"type":"playing","state":"idle"}'
+        target = f"/api/webhook/{other.webhook_id}"
+        stolen = await other.post(web, body, tv.sign_message(body, target=target))
+        assert (stolen.status, stolen.signed) == (401, False)
+
+        devices = [
+            device.id
+            for entry in hass.config_entries.async_entries(DOMAIN)
+            for device in dr.async_entries_for_config_entry(
+                dr.async_get(hass), entry.entry_id
+            )
+        ]
+        await hass.services.async_call(
+            DOMAIN, "notify", {"device_id": devices, "message": "Hi"}, blocking=True
+        )
+        assert len(tv.bodies("/notify")) == len(other.bodies("/notify")) == 1
+    finally:
+        await other.stop()
 
 
 async def test_reauth(

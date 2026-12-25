@@ -34,6 +34,7 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
+from .addresses import is_home_network
 from .client import (
     NotPaired,
     Pairing,
@@ -135,7 +136,7 @@ class PsychoTvConfigFlow(ConfigFlow, domain=DOMAIN):
             (
                 str(address)
                 for address in discovery_info.ip_addresses
-                if isinstance(address, IPv4Address)
+                if isinstance(address, IPv4Address) and is_home_network(address)
             ),
             None,
         )
@@ -337,9 +338,27 @@ class PsychoTvConfigFlow(ConfigFlow, domain=DOMAIN):
         )
         return (await client.async_hello()).tv_id == entry.unique_id
 
+    async def _async_still_answers(self, entry: ConfigEntry) -> bool:
+        """Check if the TV of the entry is where it was."""
+        try:
+            return await self._async_is_at(entry, entry.data[CONF_HOST])
+        except Refused:
+            # Signed too, so it is there.
+            return True
+        except PsychoTvError:
+            return False
+
     async def _async_check_new_address(self, entry: ConfigEntry, host: str) -> None:
-        """Follow a known TV to a new address, but only when it proves who it is."""
-        if CONF_KEY_HA not in entry.data or entry.data.get(CONF_HOST) == host:
+        """Follow a known TV to a new address, but only when it proves who it is.
+
+        Another device can announce itself as this TV and pass everything on to the
+        real one. So a TV that still answers where it was has not moved.
+        """
+        if (
+            CONF_KEY_HA not in entry.data
+            or entry.data[CONF_HOST] == host
+            or await self._async_still_answers(entry)
+        ):
             return
         try:
             is_this_tv = await self._async_is_at(entry, host)
