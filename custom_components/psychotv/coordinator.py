@@ -266,20 +266,35 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
     def async_handle_hello(self, message: dict[str, Any]) -> None:
         """The app on the TV started, or was just paired."""
         self._last_contact = self.hass.loop.time()
-        # The app starts with nothing playing.
+        # A song can go on while the app starts again, so the TV is asked. Until it
+        # answers nothing changes, or automations would see it stop for a moment. When
+        # the TV was away, what it played before is over.
         data = replace(
             self.data,
             name=text(message.get("name"), 60) or self.data.name,
             app_version=text(message.get("app_version"), 40) or self.data.app_version,
-            playing=Playing(),
+            playing=self.data.playing if self.data.online else Playing(),
         )
         if isinstance(message.get("screen_on"), bool):
             data = replace(data, screen_on=message["screen_on"])
         self._async_update_device(data)
         self.async_set_updated_data(self._answering(data))
         self.config_entry.async_create_background_task(
-            self.hass, self.async_tell_address(), "psychotv tell address"
+            self.hass, self._async_after_hello(), "psychotv after hello"
         )
+
+    async def _async_after_hello(self) -> None:
+        """Ask the TV how it is doing, after it said that it is there."""
+        asked_at = self.hass.loop.time()
+        try:
+            hello = await self.client.async_hello()
+        except PsychoTvError as err:
+            # It was there just now. The next question finds out more.
+            _LOGGER.debug("No answer after hello: %s", err)
+        else:
+            if hello.tv_id == self.tv_id:
+                self.async_set_updated_data(self._online(hello, asked_at))
+        await self.async_tell_address()
 
     @callback
     def async_handle_playing(self, message: dict[str, Any]) -> None:

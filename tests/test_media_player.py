@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from freezegun.api import FrozenDateTimeFactory
 import pytest
-from pytest_homeassistant.common import async_mock_service
+from pytest_homeassistant.common import async_capture_events, async_mock_service
 
 from custom_components.psychotv.client import CannotConnect
 from homeassistant.components.media_player import MediaPlayerEntityFeature as Feature
@@ -306,6 +306,56 @@ async def test_asked_what_is_playing(
     # A TV that plays has to repeat it, when it doesn't say it in the answer.
     await tv.play(web, "playing", title="A film")
     assert (await _ask(None)).state == "idle"
+
+
+@pytest.mark.parametrize("still_playing", [True, False])
+async def test_restart_of_the_app(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    web: Any,
+    settle: Settle,
+    still_playing: bool,
+) -> None:
+    """A song that goes on doesn't stop for a moment. One that ended does."""
+    await set_up()
+    await tv.play(web, "playing", title="A song")
+    changes = async_capture_events(hass, "state_changed")
+    now_playing = tv.now_playing
+    tv.restart_app()
+    if still_playing:
+        tv.now_playing = now_playing
+    await tv.hello(web)
+    await settle()
+    states = [
+        event.data["new_state"].state
+        for event in changes
+        if event.data["entity_id"] == PLAYER
+    ]
+    assert states == ([] if still_playing else ["idle"])
+
+
+async def test_back_after_it_was_away(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, web: Any, settle: Settle
+) -> None:
+    """What played before the TV was unplugged isn't shown again."""
+    entry = await set_up()
+    await tv.play(web, "playing", title="A song")
+    await tv.stop()
+    with pytest.raises(CannotConnect):
+        await entry.runtime_data.coordinator.async_send("GET", "/art.jpg")
+    changes = async_capture_events(hass, "state_changed")
+    # Its server isn't ready yet when it says hello. It still counts as there.
+    tv.restart_app()
+    await tv.hello(web)
+    await settle()
+    states = [
+        event.data["new_state"].state
+        for event in changes
+        if event.data["entity_id"] == PLAYER
+    ]
+    assert states[0] == "idle"
+    assert "playing" not in states
 
 
 async def test_message_while_asking(
