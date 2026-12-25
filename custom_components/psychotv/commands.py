@@ -173,7 +173,7 @@ class CommandRunner:
                 kind is Kind.CLIMATE
                 and state.state == HVACMode.OFF
                 and (mode := self._store.modes.get(device.id))
-                in state.attributes.get(ATTR_HVAC_MODES, ())
+                in (state.attributes.get(ATTR_HVAC_MODES) or ())
             ):
                 # On its own, Home Assistant can choose heating in summer.
                 await self._async_call(

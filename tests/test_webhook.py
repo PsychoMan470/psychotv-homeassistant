@@ -17,6 +17,7 @@ from homeassistant.components.climate import ClimateEntityFeature
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from .conftest import Settle, SetUp
 from .simulated_tv import SimulatedTv
@@ -383,6 +384,32 @@ async def test_climate_comes_back_as_it_was(
     await tv.command(web, "toggle", id="ac")
     await settle()
     assert (len(calls), len(toggles)) == (1, 2)
+    # It doesn't have to say which modes it has.
+    hass.states.async_set("climate.ac", "off", {"hvac_modes": None})
+    await tv.command(web, "toggle", id="ac")
+    await settle()
+    assert (len(calls), len(toggles)) == (1, 3)
+
+
+@pytest.mark.parametrize(("delta", "target"), [(1, 76), (-1, 74), (50, 86)])
+async def test_fahrenheit_without_a_target(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    web: Any,
+    delta: int,
+    target: int,
+) -> None:
+    """Without a target it starts from 75 °F, not from 24."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    limits = {"temperature": None, "min_temp": 60, "max_temp": 86}
+    hass.states.async_set("climate.ac", "cool", {**CLIMATE, **limits})
+    calls = async_mock_service(hass, "climate", "set_temperature")
+    await set_up(("ac", "climate.ac"))
+    await tv.command(web, "temp", id="ac", delta=delta)
+    await settle()
+    assert [call.data["temperature"] for call in calls] == [target]
 
 
 async def test_device_that_fails(

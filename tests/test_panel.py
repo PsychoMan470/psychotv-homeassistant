@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import timedelta
+import time
 from typing import Any
 from unittest.mock import patch
 
@@ -67,6 +68,30 @@ ITEMS: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = [
         "on",
         {"supported_color_modes": ["onoff"]},
         {"kind": "switch", "on": True, "text": "On"},
+    ),
+    (
+        "light.a",
+        "on",
+        {"supported_color_modes": ["unknown"]},
+        {"kind": "switch", "on": True, "text": "On"},
+    ),
+    (
+        "light.a",
+        "on",
+        {"supported_color_modes": ["brightness"], "brightness": float("inf")},
+        {"kind": "light", "on": True, "text": "On"},
+    ),
+    (
+        "climate.a",
+        "cool",
+        {"temperature": float("nan"), "current_temperature": float("-inf")},
+        {"kind": "climate", "on": True, "text": "Cool"},
+    ),
+    (
+        "cover.a",
+        "open",
+        {"current_position": float("nan")},
+        {"kind": "cover", "on": True, "text": "Open"},
     ),
     ("switch.a", "on", {}, {"kind": "switch", "on": True, "text": "On"}),
     ("switch.a", "unknown", {}, {"kind": "switch", "text": "Unavailable"}),
@@ -198,6 +223,50 @@ async def test_moments(
     await set_up(("a", "sensor.a"))
     assert tv.panel
     assert tv.panel["items"][0]["text"] == text
+
+
+@pytest.mark.parametrize(
+    ("entity_id", "attributes"),
+    [
+        ("light.bad", {"supported_color_modes": 5}),
+        ("light.bad", {"supported_color_modes": [["hs"]]}),
+        ("light.bad", {"supported_color_modes": ["hs"], "brightness": 10**400}),
+        ("binary_sensor.bad", {"device_class": ["door"]}),
+        ("sensor.bad", {"device_class": {"a": 1}}),
+        ("switch.bad", {"friendly_name": 7}),
+        ("switch.bad", {"friendly_name": "\ud800"}),
+    ],
+)
+async def test_one_strange_device(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    caplog: pytest.LogCaptureFixture,
+    entity_id: str,
+    attributes: dict[str, Any],
+) -> None:
+    """A device that can't be read is unavailable. The others are still shown."""
+    hass.states.async_set(entity_id, "on", attributes)
+    hass.states.async_set("switch.good", "on")
+    await set_up(("bad", entity_id), ("good", "switch.good"))
+    assert tv.panel
+    bad, good = tv.panel["items"]
+    assert (bad["name"], bad["text"], bad["on"]) == (entity_id, "Unavailable", False)
+    assert (good["name"], good["on"]) == ("good", True)
+
+    hass.states.async_set("switch.good", "off")
+    await settle()
+    assert tv.panel["items"][1]["on"] is False
+    warning = f"The state of {entity_id} can't be shown"
+    assert caplog.text.count(warning) == 1
+    # It is only said again when it was right in between.
+    hass.states.async_set(entity_id, "on", {})
+    await settle()
+    assert tv.panel["items"][0]["text"] != "Unavailable"
+    hass.states.async_set(entity_id, "on", attributes)
+    await settle()
+    assert caplog.text.count(warning) == 2
 
 
 async def test_long_texts(hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp) -> None:
@@ -388,6 +457,28 @@ async def test_forged_answers(
     assert hass.config_entries.flow.async_progress() == []
 
 
+async def test_clock_before_1970(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A time below 0 is never sent. The TV would answer that it isn't paired."""
+    tv.clock_error = -int(time.time()) + 1000
+    entry = await set_up()
+    client = entry.runtime_data.coordinator.client
+    await client.async_hello()
+    # Our clock is set back too, by more than what is left.
+    freezer.tick(timedelta(hours=-10))
+    tv.clock_error += 36_000
+    tv.answers.clear()
+    await client.async_hello()
+    assert tv.answers == [401, 200]
+    await settle()
+    assert hass.config_entries.flow.async_progress() == []
+
+
 async def test_another_tv_at_the_address(
     hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp
 ) -> None:
@@ -456,6 +547,60 @@ async def test_chips(
     await hass.config_entries.async_reload(entry.entry_id)
     await settle()
     assert tv.chips == expected
+
+
+@pytest.mark.parametrize("path", ["/home", "/status"])
+async def test_refused_by_the_tv(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    path: str,
+) -> None:
+    """What the TV refuses doesn't keep it from the rest, and isn't tried forever."""
+    hass.states.async_set("switch.a", "on")
+    entry = await set_up(("a", "switch.a"))
+    panel = entry.runtime_data.panel
+    for chip_id in "abc":
+        await panel.async_set_chip(chip_id, chip_id, "ok")
+    await panel.async_set_chip("gone", "x", "ok")
+    entry.runtime_data.store.removed_chips.add("old")
+    tv.restart_app()
+    tv.refuse = lambda target, body: (
+        target == path and body.get("id") in (None, "old", "b")
+    )
+    tv.answers.clear()
+    panel.async_schedule(everything=True)
+    await settle()
+    # The panel, five chips, and no second try.
+    assert len(tv.answers) == 6
+    if path == "/home":
+        assert sorted(tv.chips) == ["a", "b", "c", "gone"]
+        assert tv.panel is None
+        # The next change is sent, also when the panel is the same again.
+        tv.refuse = None
+        panel.async_schedule()
+        await settle()
+        assert tv.panel
+    else:
+        assert sorted(tv.chips) == ["a", "c", "gone"]
+        assert tv.panel
+        assert entry.runtime_data.store.removed_chips == {"old"}
+
+
+async def test_unreachable_in_the_middle(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle
+) -> None:
+    """A TV that goes away is not asked for every chip."""
+    entry = await set_up()
+    panel = entry.runtime_data.panel
+    for chip_id in "abc":
+        await panel.async_set_chip(chip_id, chip_id, "ok")
+    tv.answers.clear()
+    tv.forget()
+    panel.async_schedule(everything=True)
+    await settle()
+    assert tv.answers == [401]
 
 
 async def test_chips_removed_in_standby(

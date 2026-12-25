@@ -7,6 +7,7 @@ from datetime import datetime
 from enum import StrEnum
 import hashlib
 import logging
+import math
 import time
 from typing import Any
 
@@ -20,7 +21,7 @@ from homeassistant.components.cover import CoverState
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
     ATTR_SUPPORTED_COLOR_MODES,
-    ColorMode,
+    brightness_supported,
 )
 from homeassistant.components.sensor import SensorDeviceClass, async_rounded_state
 from homeassistant.const import (
@@ -52,7 +53,7 @@ from homeassistant.helpers.translation import (
 )
 from homeassistant.util import dt as dt_util
 
-from .client import PsychoTvError, Refused
+from .client import PsychoTvError, Refused, encode_body
 from .const import (
     CONF_DEVICES,
     CONF_MEDIA_PLAYER,
@@ -136,8 +137,8 @@ def device_kind(entity_id: str, state: State | None) -> Kind:
     if domain == Platform.COVER:
         return Kind.COVER
     if domain == Platform.LIGHT:
-        modes = (state and state.attributes.get(ATTR_SUPPORTED_COLOR_MODES)) or ()
-        return Kind.LIGHT if set(modes) - {ColorMode.ONOFF} else Kind.SWITCH
+        modes = state.attributes.get(ATTR_SUPPORTED_COLOR_MODES) if state else None
+        return Kind.LIGHT if brightness_supported(modes) else Kind.SWITCH
     if domain in (Platform.BINARY_SENSOR, Platform.SENSOR):
         return Kind.INFO
     return Kind.SWITCH
@@ -150,9 +151,13 @@ def is_available(state: State | None) -> bool:
 
 def _number(value: object) -> float | None:
     """Return the value when it is a number."""
-    if isinstance(value, int | float) and not isinstance(value, bool):
-        return value
-    return None
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not math.isfinite(value)
+    ):
+        return None
+    return value
 
 
 def is_temperature_range(state: State) -> bool:
@@ -276,6 +281,24 @@ def _build_item(
     return item
 
 
+def _build_unavailable_item(
+    device: PanelDevice, texts: Mapping[str, str]
+) -> dict[str, Any]:
+    """Return a device that can't be read. Nothing of its state is used."""
+    kind = device_kind(device.entity_id, None)
+    item = {
+        "id": device.id,
+        "name": shorten(one_line(device.name or device.entity_id), MAX_ITEM_NAME),
+        "kind": kind.value,
+        "on": False,
+        "text": shorten(one_line(texts["unavailable"]), MAX_ITEM_TEXT),
+        "level": "warn" if kind is Kind.INFO else "ok",
+    }
+    if device.icon != ICON_AUTO:
+        item["icon"] = device.icon
+    return item
+
+
 class HomePanel:
     """Keeps the Home panel and the chips on the TV up to date."""
 
@@ -297,6 +320,7 @@ class HomePanel:
             device["id"]: PanelDevice(**device)
             for device in entry.options.get(CONF_DEVICES, [])
         }
+        self._unreadable: set[str] = set()
         self._changed = False
         self._everything = False
         self._was_awake = False
@@ -436,17 +460,29 @@ class HomePanel:
                 continue
             try:
                 async with self._sending:
-                    await self._async_send_panel(everything)
-                    if everything:
-                        # The removed ones first, they make room for the others.
-                        for chip_id in (
-                            *self._store.removed_chips,
-                            *self._store.chips,
-                        ):
-                            await self._async_send_chip(chip_id)
+                    await self._async_send_all(everything)
             except PsychoTvError as err:
                 self._last_panel = None
                 _LOGGER.debug("Could not send the panel: %s", err)
+
+    async def _async_send_all(self, everything: bool) -> None:
+        """Send the panel and the chips. What the TV refuses doesn't stop the rest.
+
+        It is sent again with the next repeat, and the panel also with the next change.
+        """
+        try:
+            await self._async_send_panel(everything)
+        except Refused as err:
+            self._last_panel = None
+            _LOGGER.debug("The TV refused the panel: %s", err)
+        if not everything:
+            return
+        # The removed ones first, they make room for the others.
+        for chip_id in (*self._store.removed_chips, *self._store.chips):
+            try:
+                await self._async_send_chip(chip_id)
+            except Refused as err:
+                _LOGGER.debug("The TV refused a chip: %s", err)
 
     async def _async_send_panel(self, everything: bool) -> None:
         """Send the panel, unless the TV has it already."""
@@ -454,10 +490,7 @@ class HomePanel:
         await self._async_load_state_texts()
         ends_at = self._sleep_timer.ends_at
         panel = {
-            "items": [
-                _build_item(self._hass, device, texts)
-                for device in self.devices.values()
-            ],
+            "items": [self._item(device, texts) for device in self.devices.values()],
             "sleep": {"ends_at": int(ends_at.timestamp()) if ends_at else 0},
         }
         if panel == self._last_panel and not everything:
@@ -466,6 +499,25 @@ class HomePanel:
             "POST", "/home", {**panel, "clock": int(time.time())}
         )
         self._last_panel = panel
+
+    def _item(self, device: PanelDevice, texts: Mapping[str, str]) -> dict[str, Any]:
+        """Return a device as the TV shows it, whatever its integration says of it."""
+        try:
+            item = _build_item(self._hass, device, texts)
+            encode_body(item)
+        except Exception as err:  # noqa: BLE001
+            # Any integration can be behind a device. The others are still shown.
+            if device.id not in self._unreadable:
+                self._unreadable.add(device.id)
+                _LOGGER.warning(
+                    "The state of %s can't be shown on the TV: %s: %s",
+                    device.entity_id,
+                    type(err).__name__,
+                    err,
+                )
+            return _build_unavailable_item(device, texts)
+        self._unreadable.discard(device.id)
+        return item
 
     async def _async_load_state_texts(self) -> None:
         """Load the texts for the states of sensors.
