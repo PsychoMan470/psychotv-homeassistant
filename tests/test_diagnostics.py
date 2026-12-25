@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 from typing import Any
+import unicodedata
 
 from custom_components.psychotv.diagnostics import async_get_config_entry_diagnostics
 from homeassistant.core import HomeAssistant
@@ -65,3 +66,11 @@ def test_languages_are_in_sync() -> None:
             re.findall(r"\{\w+\}", hebrew[key])
         ), key
         assert hebrew[key].strip()
+
+
+def test_hebrew_on_the_tv_starts_in_hebrew() -> None:
+    """The TV takes the direction of a line from its first letter."""
+    path = FOLDER / "translations" / "he.json"
+    for key, text in json.loads(path.read_text("utf-8"))["common"].items():
+        first = next(char for char in text if char.isalpha())
+        assert "HEBREW" in unicodedata.name(first), key

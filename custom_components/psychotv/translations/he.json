@@ -18,9 +18,9 @@
     "sleep_title": "😴 הטלוויזיה תיכבה בעוד דקה",
     "sleep_message": "טיימר השינה מסתיים. לביטול: לוח הבית ← שינה.",
     "sleep_no_player_title": "😴 טיימר השינה מסתיים בעוד דקה",
-    "sleep_no_player_message": "Home Assistant עדיין לא יכול לכבות את הטלוויזיה הזו. ב-Home Assistant פותחים את Psycho TV, לוחצים על הגדרה ובוחרים את הטלוויזיה.",
-    "test_title": "✅ PsychoTV מחובר",
-    "test_message": "Home Assistant מדבר עם הטלוויזיה"
+    "sleep_no_player_message": "עדיין אי אפשר לכבות את הטלוויזיה הזו מ-Home Assistant. ב-Home Assistant פותחים את Psycho TV, לוחצים על הגדרה ובוחרים את הטלוויזיה.",
+    "test_title": "✅ החיבור ל-PsychoTV עובד",
+    "test_message": "הטלוויזיה מקבלת הודעות מ-Home Assistant"
   },
   "config": {
     "flow_title": "{name}",
