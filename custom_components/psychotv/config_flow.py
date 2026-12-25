@@ -338,6 +338,13 @@ class PsychoTvConfigFlow(ConfigFlow, domain=DOMAIN):
         )
         return (await client.async_hello()).tv_id == entry.unique_id
 
+    def _connection(self, entry: ConfigEntry) -> list[Any] | None:
+        """Return where and how a TV is connected, or None when it was removed."""
+        if self.hass.config_entries.async_get_entry(entry.entry_id) is None:
+            return None
+        keys = (CONF_HOST, CONF_KEY_HA, CONF_KEY_TV, CONF_WEBHOOK_ID)
+        return [entry.data.get(key) for key in keys]
+
     async def _async_still_answers(self, entry: ConfigEntry) -> bool:
         """Check if the TV of the entry is where it was."""
         try:
@@ -354,21 +361,19 @@ class PsychoTvConfigFlow(ConfigFlow, domain=DOMAIN):
         Another device can announce itself as this TV and pass everything on to the
         real one. So a TV that still answers where it was has not moved.
         """
-        if (
-            CONF_KEY_HA not in entry.data
-            or entry.data[CONF_HOST] == host
-            or await self._async_still_answers(entry)
-        ):
+
+        if CONF_KEY_HA not in entry.data or entry.data[CONF_HOST] == host:
             return
-        if CONF_KEY_HA not in entry.data:
-            # Disconnected in the meantime.
+        before = self._connection(entry)
+        if await self._async_still_answers(entry) or self._connection(entry) != before:
             return
         try:
             is_this_tv = await self._async_is_at(entry, host)
         except PsychoTvError as err:
             _LOGGER.debug("Announced address not used: %s", type(err).__name__)
             return
-        if is_this_tv:
+        # The user or the TV can have changed or removed it in the meantime.
+        if is_this_tv and self._connection(entry) == before:
             self.hass.config_entries.async_update_entry(
                 entry, data={**entry.data, CONF_HOST: host}
             )

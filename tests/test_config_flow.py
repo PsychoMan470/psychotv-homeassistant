@@ -10,6 +10,7 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.psychotv.client import (
     CannotConnect,
+    Hello,
     Pairing,
     async_start_pairing,
 )
@@ -382,6 +383,47 @@ async def test_disconnected_while_looking(
         result = await start(hass, SOURCE_ZEROCONF, announcement(tv, MOVED))
     assert result["reason"] == "already_configured"
     assert "key_ha" not in entry.data
+
+
+@pytest.mark.parametrize("change", ["removed", "paired", "moved", "disconnected"])
+async def test_changed_while_the_new_address_answers(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, change: str
+) -> None:
+    """What the user does in the meantime counts, not the old question."""
+    entry = await set_up()
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, "host": "192.0.2.77"}
+    )
+    questions = 0
+    expected: dict[str, Any] = {}
+
+    async def _hello(_client: Any) -> Hello:
+        nonlocal expected, questions
+        questions += 1
+        if questions == 1:
+            raise CannotConnect("Nobody there")
+        data = dict(entry.data)
+        if change == "removed":
+            await hass.config_entries.async_remove(entry.entry_id)
+        elif change == "paired":
+            data |= {"key_ha": "44" * 32, "key_tv": "55" * 32}
+        elif change == "moved":
+            data |= {"host": "192.0.2.78"}
+        else:
+            del data["key_ha"], data["key_tv"]
+        if change != "removed":
+            hass.config_entries.async_update_entry(entry, data=data)
+        expected = data
+        return Hello(tv.tv_id, tv.name, "1", True, True, False, None)
+
+    with (
+        patch("custom_components.psychotv.client.PsychoTvClient.async_hello", _hello),
+        patch.object(hass.config_entries, "async_schedule_reload") as reload,
+    ):
+        await start(hass, SOURCE_ZEROCONF, announcement(tv, MOVED))
+    assert questions == 2
+    assert dict(entry.data) == expected
+    assert reload.call_count == 0
 
 
 async def test_two_tvs_at_the_same_time(
