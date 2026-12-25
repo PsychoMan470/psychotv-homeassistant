@@ -33,6 +33,8 @@ _REDIRECTS = {
     HTTPStatus.PERMANENT_REDIRECT,
 }
 _TIMEOUT = 10
+# Looking up our own name must not take the time for the cover.
+_OWN_NAME_TIMEOUT = 1
 
 
 class _NoCover(Exception):
@@ -126,7 +128,8 @@ async def _async_own_ips(
         for address in (*adapter["ipv4"], *adapter["ipv6"])
     }
     try:
-        ips |= await _async_look_up(session, normal_host(URL(own_url).host or ""))
+        async with asyncio.timeout(_OWN_NAME_TIMEOUT):
+            ips |= await _async_look_up(session, normal_host(URL(own_url).host or ""))
     except OSError, aiohttp.ClientError:
         # The name works for the TV only. The adapters are known anyway.
         _LOGGER.debug("The name of Home Assistant was not found")

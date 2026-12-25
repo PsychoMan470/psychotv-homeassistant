@@ -360,6 +360,9 @@ class PsychoTvConfigFlow(ConfigFlow, domain=DOMAIN):
             or await self._async_still_answers(entry)
         ):
             return
+        if CONF_KEY_HA not in entry.data:
+            # Disconnected in the meantime.
+            return
         try:
             is_this_tv = await self._async_is_at(entry, host)
         except PsychoTvError as err:

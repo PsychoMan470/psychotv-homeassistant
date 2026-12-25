@@ -8,7 +8,11 @@ from unittest.mock import patch
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.psychotv.client import Pairing, async_start_pairing
+from custom_components.psychotv.client import (
+    CannotConnect,
+    Pairing,
+    async_start_pairing,
+)
 from custom_components.psychotv.const import DOMAIN
 from homeassistant.config_entries import (
     SOURCE_IGNORE,
@@ -359,6 +363,25 @@ async def test_device_that_passes_everything_on(
     assert entry.data["host"] == ANNOUNCED
     # The other address was not even asked.
     assert tv.answers == [400 if refused else 200]
+
+
+async def test_disconnected_while_looking(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, web: Any
+) -> None:
+    """The user can disconnect the TV while its new address is checked."""
+    entry = await set_up()
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, "host": "192.0.2.77"}
+    )
+
+    async def _slow(*_args: Any, **_options: Any) -> Any:
+        await tv.send(web, {"type": "unpair"})
+        raise CannotConnect("No answer")
+
+    with patch("custom_components.psychotv.client._async_send", _slow):
+        result = await start(hass, SOURCE_ZEROCONF, announcement(tv, MOVED))
+    assert result["reason"] == "already_configured"
+    assert "key_ha" not in entry.data
 
 
 async def test_two_tvs_at_the_same_time(

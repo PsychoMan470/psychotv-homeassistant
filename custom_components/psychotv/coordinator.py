@@ -334,25 +334,26 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
     def _online(self, hello: Hello, asked_at: float) -> TvData:
         """Return the data after the TV said how it is doing."""
         self._last_contact = self.hass.loop.time()
-        playing = self._playing_after(hello, asked_at)
+        # A message that came while we asked is newer than the answer.
+        is_old = self._last_playing is not None and self._last_playing >= asked_at
+        screen_on = hello.screen_on
+        if is_old and self.data.screen_on is not None:
+            screen_on = self.data.screen_on
         data = replace(
             self.data,
-            playing=playing,
+            playing=self.data.playing if is_old else self._playing_after(hello),
             name=hello.name or self.data.name,
             app_version=hello.app_version or None,
-            screen_on=hello.screen_on,
+            screen_on=screen_on,
             overlay=hello.overlay,
             speak=hello.speak,
         )
         self._async_update_device(data)
         return self._answering(data)
 
-    def _playing_after(self, hello: Hello, asked_at: float) -> Playing:
+    def _playing_after(self, hello: Hello) -> Playing:
         """Return what is playing after the TV said how it is doing."""
         before = self.data.playing
-        if self._last_playing is not None and self._last_playing >= asked_at:
-            # A message came while we asked. That one is newer.
-            return before
         if hello.playing is not None:
             try:
                 playing = _parse_playing(hello.playing, before, dt_util.utcnow())

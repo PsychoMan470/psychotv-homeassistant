@@ -144,6 +144,8 @@ async def test_cover_from_the_tv(
         ("http://2130706433/x", False),
         ("http://0x7f000001/x", False),
         ("http://239.0.0.1/x", False),
+        ("http://[2001:db8::1]/x", True),
+        ("http://[2001:db8::1%251]/x", False),
         ("", False),
     ],
 )
@@ -315,7 +317,9 @@ async def test_message_while_asking(
     ask = coordinator.client.async_hello
 
     async def _slow_hello() -> Any:
+        tv.screen_on = False
         hello = await ask()
+        tv.screen_on = True
         await tv.play(web, "paused", title="Newer")
         return hello
 

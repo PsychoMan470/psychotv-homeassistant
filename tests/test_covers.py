@@ -308,3 +308,22 @@ async def test_home_assistant_with_a_name(
         entry, data={**entry.data, "ha_url": "http://ha.example:8123"}
     )
     assert (await get_cover(f"http://{SERVER}/a.jpg"))[0] == status
+
+
+async def test_name_of_home_assistant_that_takes_long(
+    hass: HomeAssistant, server: MediaServer, get_cover: GetCover
+) -> None:
+    """A cover doesn't wait for the name of Home Assistant."""
+
+    async def _never(*_args: Any, **_options: Any) -> None:
+        await asyncio.Event().wait()
+
+    (entry,) = hass.config_entries.async_entries("psychotv")
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, "ha_url": "http://ha.example:8123"}
+    )
+    with (
+        patch("custom_components.psychotv.covers._OWN_NAME_TIMEOUT", 0.05),
+        patch("aiohttp.resolver.AsyncResolver.resolve", _never),
+    ):
+        assert (await get_cover(f"http://{SERVER}/a.jpg"))[0] == 200

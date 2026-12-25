@@ -275,6 +275,25 @@ async def test_over_a_restart(
     assert len(calls) == 1
 
 
+async def test_clock_set_back_after_the_card(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    later: Any,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """What was said on the TV stays true: off in a minute."""
+    await set_up(media_player=OTHER)
+    calls = async_mock_service(hass, "media_player", "turn_off")
+    await _set(hass, 30)
+    await later(29 * 60)
+    assert len(tv.bodies("/notify")) == 1
+    await _reload(hass, freezer, settle, -7200)
+    await later(61)
+    assert (len(calls), len(tv.bodies("/notify"))) == (1, 1)
+
+
 async def test_restart_that_took_too_long(
     hass: HomeAssistant,
     tv: SimulatedTv,

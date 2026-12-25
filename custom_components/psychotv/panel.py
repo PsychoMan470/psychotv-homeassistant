@@ -138,7 +138,11 @@ def device_kind(entity_id: str, state: State | None) -> Kind:
         return Kind.COVER
     if domain == Platform.LIGHT:
         modes = state.attributes.get(ATTR_SUPPORTED_COLOR_MODES) if state else None
-        return Kind.LIGHT if brightness_supported(modes) else Kind.SWITCH
+        try:
+            return Kind.LIGHT if brightness_supported(modes) else Kind.SWITCH
+        except TypeError:
+            # Not a list of modes at all. On and off still work.
+            return Kind.SWITCH
     if domain in (Platform.BINARY_SENSOR, Platform.SENSOR):
         return Kind.INFO
     return Kind.SWITCH

@@ -59,7 +59,8 @@ class PsychoTvStore:
         if sleep := data["sleep"]:
             # Only here the clock on the wall counts. When it was set in the meantime,
             # the timer still doesn't get longer than it was.
-            left = min(sleep["ends_at"] - time.time(), sleep["minutes"] * 60)
+            longest = 60 if sleep["warned"] else sleep["minutes"] * 60
+            left = min(sleep["ends_at"] - time.time(), longest)
             self.sleep = Sleep(
                 deadline=self._loop.time() + left,
                 minutes=sleep["minutes"],

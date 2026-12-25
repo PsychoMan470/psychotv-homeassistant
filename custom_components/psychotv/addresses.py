@@ -39,12 +39,13 @@ def is_usable_host(host: str) -> bool:
 
     Refused is every host that leads to whoever asks for it, however it is written.
     """
+    if "%" in host:
+        # Escaped characters, or the network card for an IPv6 address.
+        return False
     if (ip := parse_ip(host)) is not None:
         return not (ip.is_loopback or ip.is_multicast or ip.is_unspecified)
     last = host.rpartition(".")[2]
-    return bool(host) and not (
-        "%" in host or last == "localhost" or _RE_NUMBER.fullmatch(last)
-    )
+    return bool(host) and last != "localhost" and not _RE_NUMBER.fullmatch(last)
 
 
 def web_host(address: str | URL) -> str | None:

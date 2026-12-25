@@ -78,6 +78,18 @@ ITEMS: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = [
     (
         "light.a",
         "on",
+        {"supported_color_modes": 5},
+        {"kind": "switch", "on": True, "text": "On"},
+    ),
+    (
+        "light.a",
+        "on",
+        {"supported_color_modes": [["hs"]]},
+        {"kind": "switch", "on": True, "text": "On"},
+    ),
+    (
+        "light.a",
+        "on",
         {"supported_color_modes": ["brightness"], "brightness": float("inf")},
         {"kind": "light", "on": True, "text": "On"},
     ),
@@ -228,8 +240,6 @@ async def test_moments(
 @pytest.mark.parametrize(
     ("entity_id", "attributes"),
     [
-        ("light.bad", {"supported_color_modes": 5}),
-        ("light.bad", {"supported_color_modes": [["hs"]]}),
         ("light.bad", {"supported_color_modes": ["hs"], "brightness": 10**400}),
         ("binary_sensor.bad", {"device_class": ["door"]}),
         ("sensor.bad", {"device_class": {"a": 1}}),
