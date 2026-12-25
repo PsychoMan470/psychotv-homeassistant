@@ -141,6 +141,8 @@ async def test_cover_from_the_tv(
         ("http://[::ffff:169.254.169.254]/x", False),
         ("http://192.0.2.10./x", False),
         ("http://127.1/x", False),
+        ("http://192.0.2.7/".ljust(4096, "a"), True),
+        ("http://192.0.2.7/".ljust(4097, "a"), False),
         ("http://2130706433/x", False),
         ("http://0x7f000001/x", False),
         ("http://239.0.0.1/x", False),

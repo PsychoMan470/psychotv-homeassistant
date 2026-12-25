@@ -47,6 +47,7 @@ _CHECK_INTERVAL = timedelta(minutes=1)
 # A TV that is on sends something at least this often, or is asked.
 _SILENCE = timedelta(minutes=3)
 
+_MAX_IMAGE = 4096
 _MAX_SECONDS = 10_000_000
 _PLAYING_STATES = ("playing", "paused", "buffering", "idle")
 # The position may differ this much from what we expect before it counts as a jump.
@@ -137,6 +138,7 @@ def _parse_playing(message: dict[str, Any], before: Playing, now: datetime) -> P
             age = _seconds(clock - position_ts) or 0
         position_at = now - timedelta(seconds=age)
 
+    image = text(message.get("image"), _MAX_IMAGE + 1)
     playing = Playing(
         state=state,
         app=text(message.get("app"), 200),
@@ -147,7 +149,8 @@ def _parse_playing(message: dict[str, Any], before: Playing, now: datetime) -> P
         duration=_seconds(message.get("duration")) or None,
         position=position,
         position_at=position_at,
-        image=text(message.get("image"), 4000),
+        # A part of an address leads nowhere.
+        image=image if len(image) <= _MAX_IMAGE else "",
         can_seek=message.get("can_seek") is True,
         can_next=message.get("can_next") is True,
         can_previous=message.get("can_previous") is True,
