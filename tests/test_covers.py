@@ -54,7 +54,15 @@ async def server(
     await aiohttp_web.TCPSite(runner, "127.0.0.1", 0).start()
     # It would answer everywhere. That is how a test sees that it wasn't asked.
     port = runner.addresses[0][1]
-    for host in (SERVER, OTHER, "192.0.2.10", "169.254.1.1", "::1", "10.10.10.10"):
+    for host in (
+        SERVER,
+        OTHER,
+        "10.10.10.10",
+        "169.254.1.1",
+        "192.0.2.10",
+        "::1",
+        "::ffff:192.0.2.10",
+    ):
         routes[host] = port
     yield media_server
     await runner.cleanup()
@@ -232,12 +240,14 @@ async def test_redirects(
     [
         f"{HA_URL}/api/",
         "http://[::ffff:192.0.2.10]:8123/",
-        "http://10.10.10.10/",
+        "http://10.10.10.10:8123/",
         "http://127.0.0.1/",
         "http://[::1]/",
         "http://169.254.1.1/",
         "http://127.1/",
-        "http://own.example/",
+        "http://own.example:8123/",
+        "http://127.0.0.1:8096/",
+        "http://169.254.1.1:8096/",
         "http://unknown.example/",
         "file:///etc/passwd",
         "http://[bad",
@@ -287,8 +297,74 @@ async def test_names_that_lead_to_home_assistant(
     adapters = await network.async_get_adapters(hass)
     assert adapters[0]["ipv4"][0]["address"] == "10.10.10.10"
     names["cover.example"] = [SERVER, address]
-    assert (await get_cover("http://cover.example/a.jpg"))[0] == 404
+    assert (await get_cover("http://cover.example:8123/a.jpg"))[0] == 404
     assert server.requests == []
+
+
+@pytest.mark.parametrize(
+    "address", ["127.0.0.1", "::1", "0.0.0.0", "169.254.1.1", "fe80::1", "224.0.0.1"]
+)
+async def test_names_that_are_refused_on_every_port(
+    server: MediaServer, get_cover: GetCover, names: dict[str, list[str]], address: str
+) -> None:
+    """What only this machine can reach stays out of reach."""
+    names["cover.example"] = [SERVER, address]
+    assert (await get_cover("http://cover.example:8096/a.jpg"))[0] == 404
+    assert server.requests == []
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["192.0.2.10", "[::ffff:192.0.2.10]", "10.10.10.10", "own.example", "ha.example"],
+)
+@pytest.mark.parametrize("redirected", [False, True])
+@pytest.mark.parametrize(
+    ("told", "port", "status"),
+    [
+        # A media server next to Home Assistant.
+        ("http://ha.example:8123", ":8096", 200),
+        ("http://ha.example:8123", "", 200),
+        # Home Assistant itself.
+        ("http://ha.example:8123", ":8123", 404),
+        # Something passes the requests on to Home Assistant.
+        ("http://ha.example:9000", ":9000", 404),
+        ("http://ha.example:9000", ":8123", 404),
+        ("http://ha.example", "", 404),
+        ("http://ha.example", ":80", 404),
+        ("https://ha.example", ":443", 404),
+        ("http://ha.example", ":8096", 200),
+    ],
+)
+async def test_same_machine_as_home_assistant(
+    hass: HomeAssistant,
+    server: MediaServer,
+    get_cover: GetCover,
+    names: dict[str, list[str]],
+    host: str,
+    redirected: bool,
+    told: str,
+    port: str,
+    status: int,
+) -> None:
+    """Only the ports where Home Assistant itself answers are refused."""
+    names["own.example"] = names["ha.example"] = ["192.0.2.10"]
+    (entry,) = hass.config_entries.async_entries("psychotv")
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "ha_url": told})
+    address = f"http://{host}{port}/a.jpg"
+    good = server.handler
+    server.handler = lambda request: (
+        aiohttp_web.Response(status=302, headers={"Location": address})
+        if request.path == "/start"
+        else good(request)
+    )
+    asked = f"http://{SERVER}/start" if redirected else address
+    if status == 404 and not redirected and host == "ha.example":
+        # Seen from the address already.
+        with pytest.raises(KeyError, match="entity_picture"):
+            await get_cover(asked)
+    else:
+        assert (await get_cover(asked))[0] == status
+    assert len(server.requests) == redirected + (status == 200)
 
 
 @pytest.mark.parametrize(("known", "status"), [(True, 404), (False, 200)])
@@ -307,7 +383,7 @@ async def test_home_assistant_with_a_name(
     hass.config_entries.async_update_entry(
         entry, data={**entry.data, "ha_url": "http://ha.example:8123"}
     )
-    assert (await get_cover(f"http://{SERVER}/a.jpg"))[0] == status
+    assert (await get_cover(f"http://{SERVER}:8123/a.jpg"))[0] == status
 
 
 async def test_name_of_home_assistant_that_takes_long(

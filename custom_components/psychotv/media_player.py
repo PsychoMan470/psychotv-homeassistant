@@ -170,7 +170,7 @@ class PsychoTvMediaPlayer(PsychoTvEntity, MediaPlayerEntity):
     def media_image_url(self) -> str | None:
         """Return the address of the cover, when it is not on the TV."""
         image = self._playing.image
-        return image if is_usable_cover(image, self._own_url) else None
+        return image if is_usable_cover(self.hass, image, self._own_url) else None
 
     @property
     @override

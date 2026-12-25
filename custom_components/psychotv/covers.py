@@ -1,7 +1,8 @@
 """Covers that an app on the TV names by their address.
 
 Any app can choose this address, and what comes back is served from the address of Home
-Assistant. So only pictures are taken, and never from Home Assistant's own machine.
+Assistant. So only pictures are taken, and Home Assistant never asks itself. A media
+server on the same machine is fine: everyone on the network can reach that anyway.
 """
 
 import asyncio
@@ -41,20 +42,31 @@ class _NoCover(Exception):
     """There is no cover that can be used."""
 
 
-def is_usable_cover(address: str | URL, own_url: str) -> bool:
+def is_usable_cover(hass: HomeAssistant, address: str | URL, own_url: str) -> bool:
     """Tell if the address may be asked, as far as can be seen from the address."""
     host = web_host(address)
-    return host is not None and _is_allowed(host, own_url)
-
-
-def _is_allowed(host: str, own_url: str) -> bool:
-    """Tell if a host is another machine, one that can have covers."""
-    ip = parse_ip(host)
     return (
-        is_usable_host(host)
-        and host != normal_host(URL(own_url).host or "")
-        and not (ip is not None and ip.is_link_local)
+        host is not None
+        and _can_have_covers(host)
+        and not (
+            host == normal_host(URL(own_url).host or "")
+            and _is_own_port(hass, URL(address), own_url)
+        )
     )
+
+
+def _can_have_covers(host: str) -> bool:
+    """Tell if covers may come from a host at all, whatever the port."""
+    ip = parse_ip(host)
+    return is_usable_host(host) and not (ip is not None and ip.is_link_local)
+
+
+def _is_own_port(hass: HomeAssistant, url: URL, own_url: str) -> bool:
+    """Tell if Home Assistant answers at the port of the address.
+
+    The two differ when something passes the requests on, like Docker or a proxy.
+    """
+    return url.port in (hass.http.server_port, URL(own_url).port)
 
 
 async def async_fetch_cover(
@@ -82,10 +94,11 @@ async def _async_fetch(
     session = async_get_clientsession(hass)
     own_ips = await _async_own_ips(hass, session, own_url)
     for _ in range(_MAX_REDIRECTS + 1):
-        if not is_usable_cover(url, own_url):
+        if not is_usable_cover(hass, url, own_url):
             raise _NoCover("The address is not allowed")
+        is_own_port = _is_own_port(hass, url, own_url)
         for host in await _async_look_up(session, normal_host(url.host or "")):
-            if host in own_ips or not _is_allowed(host, own_url):
+            if not _can_have_covers(host) or (is_own_port and host in own_ips):
                 raise _NoCover("The address leads to Home Assistant")
 
         async with session.get(url, allow_redirects=False) as response:
