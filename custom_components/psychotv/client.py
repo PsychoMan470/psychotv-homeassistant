@@ -92,7 +92,7 @@ class Hello:
     screen_on: bool
     overlay: bool
     speak: bool
-    # What is playing, not checked yet. None from an app that doesn't say it.
+    # What is playing, not checked yet. None when the TV didn't say it.
     playing: dict[str, Any] | None
 
 

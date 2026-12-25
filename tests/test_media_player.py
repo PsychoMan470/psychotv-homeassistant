@@ -295,7 +295,7 @@ async def test_asked_what_is_playing(
         assert state
         return state
 
-    # An app that doesn't say it, or says something without a meaning.
+    # A TV that can't read its player, or says something without a meaning.
     for unusable in (None, "paused", [], {}, {"state": "dancing"}, {"state": None}):
         assert (await _ask(unusable)).state == "paused"
     assert (await _ask({"state": "playing", "title": 5})).state == "playing"
@@ -374,6 +374,49 @@ async def test_controls(
         await _call("media_play")
 
 
+@pytest.mark.parametrize(
+    ("before", "minutes", "after"),
+    [
+        ("playing", 2, "playing"),
+        ("playing", 4, "idle"),
+        ("buffering", 2, "buffering"),
+        ("buffering", 4, "idle"),
+        ("paused", 2, "paused"),
+        ("paused", 60, "paused"),
+        ("idle", 60, "idle"),
+    ],
+)
+async def test_tv_that_can_not_read_its_player(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    web: Any,
+    settle: Settle,
+    before: str,
+    minutes: int,
+    after: str,
+) -> None:
+    """What was known is kept, except what the TV would have repeated by now."""
+    entry = await set_up()
+    await tv.play(web, before, title="A film")
+    coordinator = entry.runtime_data.coordinator
+    await tv.stop()
+    with pytest.raises(CannotConnect):
+        await coordinator.async_send("GET", "/art.jpg")
+    await tv.start(tv.port)
+    tv.now_playing = None
+    tv.received.clear()
+    now = hass.loop.time() + minutes * 60
+    with patch.object(hass.loop, "time", return_value=now):
+        await coordinator.async_refresh()
+    await settle()
+    assert len(tv.bodies("/v1/hello")) == 1
+    state = hass.states.get(PLAYER)
+    assert state
+    assert state.state == after
+    assert ("media_title" in state.attributes) is (after != "idle")
+
+
 async def test_no_answer_for_a_moment(
     hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, web: Any, settle: Settle
 ) -> None:
@@ -394,7 +437,6 @@ async def test_no_answer_for_a_moment(
         assert state
         return state.state
 
-    # An older app doesn't say it when it is asked, but repeats what is playing.
     tv.now_playing = None
     await tv.play(web, "playing", title="A film")
     assert await _go_away_and_come_back(1) == "playing"

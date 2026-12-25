@@ -135,7 +135,7 @@ class SimulatedTv:
     chips: dict[str, dict[str, str]] = field(default_factory=dict)
     panel: dict[str, Any] | None = None
     playing: bool = False
-    # What the TV says is playing when it is asked. None: an app that doesn't say it.
+    # What the TV says is playing when it is asked. None: it can't read its player.
     now_playing: Any = field(default_factory=lambda: {"state": "idle"})
     art: bytes | None = None
 

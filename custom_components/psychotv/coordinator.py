@@ -362,7 +362,7 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
             else:
                 self._last_playing = self.hass.loop.time()
                 return playing
-        # An older app doesn't say it.
+        # The TV leaves it out when it can't read its player in time.
         if before.state != "paused" and (
             self._last_playing is None
             or self.hass.loop.time() - self._last_playing > _SILENCE.total_seconds()
