@@ -10,6 +10,7 @@ from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
+from custom_components.psychotv.client import CannotConnect, NotPaired
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
@@ -457,6 +458,70 @@ async def test_not_paired_any_more(
     assert len(tv.answers) == asked
 
 
+@pytest.mark.parametrize("error", [CannotConnect("Too slow"), NotPaired()])
+@pytest.mark.parametrize("asked", [True, False])
+@pytest.mark.parametrize("newer", ["playing", "command", "hello", "keys"])
+async def test_old_failure(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    web: Any,
+    error: Exception,
+    asked: bool,
+    newer: str,
+) -> None:
+    """A question that fails late doesn't undo what the TV said since."""
+    entry = await set_up()
+    coordinator = entry.runtime_data.coordinator
+    works = coordinator.client.async_request
+
+    async def _fail_late(*_args: Any, **_options: Any) -> bytes:
+        coordinator.client.async_request = works
+        if newer == "playing":
+            await tv.play(web, "playing", title="A film")
+        elif newer == "command":
+            await tv.command(web, "refresh")
+        elif newer == "hello":
+            await tv.hello(web)
+        else:
+            # It was paired again. The reload is not done yet.
+            hass.config_entries.async_update_entry(
+                entry, data={**entry.data, "key_ha": "44" * 32, "key_tv": "55" * 32}
+            )
+        raise error
+
+    coordinator.client.async_request = _fail_late
+    if asked:
+        now = hass.loop.time() + 3600
+        with patch.object(hass.loop, "time", return_value=now):
+            await coordinator.async_refresh()
+    else:
+        with pytest.raises(type(error)):
+            await coordinator.async_send("POST", "/media", {"action": "play"})
+    assert coordinator.data.online
+    assert hass.config_entries.flow.async_progress() == []
+    if newer != "keys":
+        await settle()
+        assert coordinator.data.online
+
+
+async def test_command_of_a_tv_that_was_away(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, settle: Settle, web: Any
+) -> None:
+    """A TV that sends a command is there."""
+    entry = await set_up()
+    coordinator = entry.runtime_data.coordinator
+    await tv.stop()
+    with pytest.raises(CannotConnect):
+        await coordinator.async_send("GET", "/art.jpg")
+    assert not coordinator.data.online
+    await tv.start(tv.port)
+    await tv.command(web, "refresh")
+    await settle()
+    assert coordinator.data.online
+
+
 async def test_forged_answers(
     hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp
 ) -> None:
@@ -485,6 +550,28 @@ async def test_clock_before_1970(
     tv.answers.clear()
     await client.async_hello()
     assert tv.answers == [401, 200]
+    await settle()
+    assert hass.config_entries.flow.async_progress() == []
+
+
+async def test_clock_in_the_far_future(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A time with more than 12 digits is not sent either."""
+    tv.clock_error = 10**12 - 5 - int(time.time())
+    entry = await set_up()
+    client = entry.runtime_data.coordinator.client
+    await client.async_hello()
+    # The clock of the TV was set right.
+    tv.clock_error = 0
+    freezer.tick(10)
+    tv.answers.clear()
+    await client.async_hello()
+    assert tv.answers == [200]
     await settle()
     assert hass.config_entries.flow.async_progress() == []
 

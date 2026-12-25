@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 from typing import Any
@@ -298,7 +299,7 @@ class SimulatedTv:
         nonce = headers.get("X-PsychoTV-Nonce", "")
         signature = headers.get("X-PsychoTV-Signature", "")
         if (
-            not when.isdecimal()
+            re.fullmatch(r"[0-9]{1,12}", when) is None
             or len(nonce) != 32
             or set(nonce) - set("0123456789abcdef")
             or not hmac.compare_digest(
@@ -309,11 +310,15 @@ class SimulatedTv:
             )
         ):
             return nonce, web.Response(status=401)
-        if abs(int(when) - self.now) > 300:
+        # On its own clock: the times until which each nonce is remembered.
+        now = self.now
+        is_repeated = self.nonces.get(nonce, now) > now
+        if not is_repeated:
+            self.nonces[nonce] = max(now, int(when)) + 600
+        if abs(int(when) - now) > 300:
             return nonce, self._answer(401, {"error": "time"}, nonce, key_tv)
-        if nonce in self.nonces:
+        if is_repeated:
             return nonce, self._answer(401, {"error": "repeat"}, nonce, key_tv)
-        self.nonces[nonce] = time.time()
         return nonce, None
 
     def _answer(

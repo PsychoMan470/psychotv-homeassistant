@@ -127,6 +127,7 @@ def _async_dispatch(
         case "playing":
             runtime.coordinator.async_handle_playing(message)
         case "command":
+            runtime.coordinator.async_contact()
             runtime.commands.async_handle(message)
         case "hello":
             runtime.coordinator.async_handle_hello(message)

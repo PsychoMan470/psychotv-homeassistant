@@ -199,6 +199,9 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
             ),
         )
         self.data = TvData(name=entry.title)
+        self._keys = (entry.data[CONF_KEY_HA], entry.data[CONF_KEY_TV])
+        # How often the TV was heard, to see if something came in the meantime.
+        self._contacts = 0
         self._last_contact: float | None = None
         self._last_playing: float | None = None
         self._last_question: float | None = None
@@ -225,16 +228,14 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
             return self.data
 
         self._last_question = asked_at = now
+        contacts = self._contacts
         try:
             hello = await self.client.async_hello()
-        except NotPaired:
-            self._async_not_paired()
-            return self._offline()
         except PsychoTvError as err:
             _LOGGER.debug("No answer: %s", err)
-            return self._offline()
+            return self._data_after(err, contacts)
         if hello.tv_id != self.tv_id:
-            return self._offline()
+            return self._data_after(None, contacts)
         data = self._online(hello, asked_at)
         self.config_entry.async_create_background_task(
             self.hass, self.async_tell_address(), "psychotv tell address"
@@ -250,25 +251,24 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
         limit: int = MAX_JSON_BYTES,
     ) -> bytes:
         """Send something to the TV and learn from the result if it is there."""
+        contacts = self._contacts
         try:
             answer = await self.client.async_request(method, target, body, limit=limit)
-        except NotPaired:
-            self._async_not_paired()
-            self.async_set_updated_data(self._offline())
-            raise
-        except CannotConnect:
-            self.async_set_updated_data(self._offline())
+        except (NotPaired, CannotConnect) as err:
+            data = self._data_after(err, contacts)
+            if data is not self.data:
+                self.async_set_updated_data(data)
             raise
         except Refused:
-            self._async_contact()
+            self.async_contact()
             raise
-        self._async_contact()
+        self.async_contact()
         return answer
 
     @callback
     def async_handle_hello(self, message: dict[str, Any]) -> None:
         """The app on the TV started, or was just paired."""
-        self._last_contact = self.hass.loop.time()
+        self._heard()
         # A song can go on while the app starts again, so the TV is asked. Until it
         # answers nothing changes, or automations would see it stop for a moment. When
         # the TV was away, what it played before is over.
@@ -307,7 +307,8 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
             ValueError: If the message can't be read.
         """
         playing = _parse_playing(message, self.data.playing, dt_util.utcnow())
-        self._last_contact = self._last_playing = self.hass.loop.time()
+        self._heard()
+        self._last_playing = self.hass.loop.time()
         data = replace(self.data, playing=playing)
         if isinstance(message.get("screen_on"), bool):
             data = replace(data, screen_on=message["screen_on"])
@@ -336,10 +337,31 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
                 self.config_entry, data={**self.config_entry.data, **body}
             )
 
-    @callback
-    def _async_contact(self) -> None:
-        """The TV answered."""
+    def _heard(self) -> None:
+        """Remember that the TV was there just now."""
+        self._contacts += 1
         self._last_contact = self.hass.loop.time()
+
+    def _data_after(self, err: PsychoTvError | None, contacts: int) -> TvData:
+        """Return the data after the TV gave no good answer.
+
+        Args:
+            err: What went wrong, None when another TV answered.
+            contacts: How often the TV was heard before it was asked.
+        """
+        entry_data = self.config_entry.data
+        keys = (entry_data.get(CONF_KEY_HA), entry_data.get(CONF_KEY_TV))
+        if contacts != self._contacts or keys != self._keys:
+            # Something newer came while we waited, or the TV was paired again.
+            return self.data
+        if isinstance(err, NotPaired):
+            self._async_not_paired()
+        return self._offline()
+
+    @callback
+    def async_contact(self) -> None:
+        """The TV answered, or sent something."""
+        self._heard()
         if not self.data.online:
             self.async_set_updated_data(self._answering(self.data))
 
@@ -351,7 +373,7 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
 
     def _online(self, hello: Hello, asked_at: float) -> TvData:
         """Return the data after the TV said how it is doing."""
-        self._last_contact = self.hass.loop.time()
+        self._heard()
         # A message that came while we asked is newer than the answer.
         is_old = self._last_playing is not None and self._last_playing >= asked_at
         screen_on = hello.screen_on

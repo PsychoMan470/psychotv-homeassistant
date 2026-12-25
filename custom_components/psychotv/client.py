@@ -230,8 +230,11 @@ class PsychoTvClient:
     ) -> _Answer:
         """Send the request once and check the signature of the answer."""
         nonce = secrets.token_hex(16)
-        # A TV refuses a time below 0 like a wrong signature, not like a wrong time.
-        now = max(0, int(time.time()) + self._clock_difference)
+        now = int(time.time()) + self._clock_difference
+        if parse_time(str(now)) is None:
+            # The TV would refuse it like a wrong signature, not like a wrong time.
+            self._clock_difference = 0
+            now = max(0, int(time.time()))
         answer = await _async_send(
             self._session,
             self._host,
