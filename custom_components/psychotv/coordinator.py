@@ -221,7 +221,7 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
         if last is not None and now - last < silence.total_seconds():
             return self.data
 
-        self._last_question = now
+        self._last_question = asked_at = now
         try:
             hello = await self.client.async_hello()
         except NotPaired:
@@ -232,7 +232,7 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
             return self._offline()
         if hello.tv_id != self.tv_id:
             return self._offline()
-        data = self._online(hello)
+        data = self._online(hello, asked_at)
         self.config_entry.async_create_background_task(
             self.hass, self.async_tell_address(), "psychotv tell address"
         )
@@ -331,16 +331,10 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
         self._not_paired = True
         self.config_entry.async_start_reauth(self.hass)
 
-    def _online(self, hello: Hello) -> TvData:
+    def _online(self, hello: Hello, asked_at: float) -> TvData:
         """Return the data after the TV said how it is doing."""
         self._last_contact = self.hass.loop.time()
-        playing = self.data.playing
-        if playing.state != "paused" and (
-            self._last_playing is None
-            or self._last_contact - self._last_playing > _SILENCE.total_seconds()
-        ):
-            # The TV repeats what is playing every minute. It must have stopped.
-            playing = Playing()
+        playing = self._playing_after(hello, asked_at)
         data = replace(
             self.data,
             playing=playing,
@@ -352,6 +346,29 @@ class PsychoTvCoordinator(DataUpdateCoordinator[TvData]):
         )
         self._async_update_device(data)
         return self._answering(data)
+
+    def _playing_after(self, hello: Hello, asked_at: float) -> Playing:
+        """Return what is playing after the TV said how it is doing."""
+        before = self.data.playing
+        if self._last_playing is not None and self._last_playing >= asked_at:
+            # A message came while we asked. That one is newer.
+            return before
+        if hello.playing is not None:
+            try:
+                playing = _parse_playing(hello.playing, before, dt_util.utcnow())
+            except ValueError as err:
+                _LOGGER.debug("What is playing can't be read: %s", err)
+            else:
+                self._last_playing = self.hass.loop.time()
+                return playing
+        # An older app doesn't say it.
+        if before.state != "paused" and (
+            self._last_playing is None
+            or self.hass.loop.time() - self._last_playing > _SILENCE.total_seconds()
+        ):
+            # The TV repeats what is playing every minute. It must have stopped.
+            return Playing()
+        return before
 
     def _answering(self, data: TvData) -> TvData:
         """Return the data of a TV that is there."""

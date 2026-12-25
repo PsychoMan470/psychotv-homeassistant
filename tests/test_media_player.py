@@ -4,12 +4,13 @@ import time
 from typing import Any
 from unittest.mock import patch
 
+from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant.common import async_mock_service
 
 from custom_components.psychotv.client import CannotConnect
 from homeassistant.components.media_player import MediaPlayerEntityFeature as Feature
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError, ServiceNotSupported
 
 from .conftest import Settle, SetUp
@@ -135,6 +136,14 @@ async def test_cover_from_the_tv(
         ("http://192.0.2.10:8123/api/", False),
         ("file:///etc/passwd", False),
         ("http://[bad", False),
+        ("http://[::ffff:127.0.0.1]/x", False),
+        ("http://[::ffff:192.0.2.10]:8123/x", False),
+        ("http://[::ffff:169.254.169.254]/x", False),
+        ("http://192.0.2.10./x", False),
+        ("http://127.1/x", False),
+        ("http://2130706433/x", False),
+        ("http://0x7f000001/x", False),
+        ("http://239.0.0.1/x", False),
         ("", False),
     ],
 )
@@ -152,6 +161,174 @@ async def test_cover_with_an_address(
     state = hass.states.get(PLAYER)
     assert state
     assert ("entity_picture" in state.attributes) is used
+
+
+@pytest.mark.parametrize("message", [{"state": "playing"}, {"state": "paused"}])
+async def test_screen_that_is_not_known(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    web: Any,
+    message: dict[str, Any],
+) -> None:
+    """A TV that says what is playing, but nothing about its screen, is not off."""
+    await tv.stop()
+    await set_up()
+    assert (await tv.send(web, {"type": "playing", **message})).status == 200
+    state = hass.states.get(PLAYER)
+    assert state
+    assert state.state == message["state"]
+    assert state.attributes["supported_features"] == CONTROLS
+
+
+async def test_repeats_and_jumps(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    web: Any,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The same again every minute changes nothing. A jump and a pause do."""
+    await set_up()
+
+    async def _play(state: str = "playing", **values: Any) -> State:
+        details = {"title": "A film", "duration": 5400, "position_ts": tv.now}
+        await tv.play(web, state, **{**details, **values})
+        current = hass.states.get(PLAYER)
+        assert current
+        return current
+
+    first = await _play(position=100)
+    freezer.tick(60)
+    # The TV counts in whole seconds, and the message takes time.
+    assert (await _play(position=161)) is first
+    # The TV can also repeat an old position with its time.
+    freezer.tick(60)
+    assert (await _play(position=100, position_ts=tv.now - 120)) is first
+
+    jumped = await _play(position=1000)
+    assert jumped.attributes["media_position"] == 1000
+    assert (
+        jumped.attributes["media_position_updated_at"]
+        > (first.attributes["media_position_updated_at"])
+    )
+    back = await _play(position=10)
+    assert back.attributes["media_position"] == 10
+
+    paused = await _play("paused", position=15)
+    assert (paused.state, paused.attributes["media_position"]) == ("paused", 15)
+    freezer.tick(600)
+    # A pause doesn't move on.
+    assert (await _play("paused", position=15)) is paused
+    assert (await _play("paused", position=50)).attributes["media_position"] == 50
+
+    other = await _play(position=50, title="Another film")
+    assert other.attributes["media_title"] == "Another film"
+    # Something without a position, like live television.
+    live = await _play(position=None, position_ts=None, duration=None)
+    assert "media_position" not in live.attributes
+
+
+async def test_buffering(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, web: Any
+) -> None:
+    """A film that waits for the network can still be controlled."""
+    await set_up()
+    await tv.play(web, "buffering", title="A film", position=7, can_seek=True)
+    state = hass.states.get(PLAYER)
+    assert state
+    assert state.state == "buffering"
+    assert state.attributes["media_title"] == "A film"
+    assert state.attributes["media_position"] == 7
+    assert state.attributes["supported_features"] == CONTROLS | Feature.SEEK
+
+
+@pytest.mark.parametrize("state_before", ["playing", "paused"])
+async def test_restart_of_home_assistant(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    web: Any,
+    settle: Settle,
+    state_before: str,
+) -> None:
+    """After a restart the TV says itself what is playing."""
+    entry = await set_up()
+    details = {"title": "A film", "duration": 5400, "can_next": True}
+    position = {"position": 100, "position_ts": tv.now - 20}
+    await tv.play(web, state_before, **details, **position)
+    await hass.config_entries.async_reload(entry.entry_id)
+    await settle()
+    state = hass.states.get(PLAYER)
+    assert state
+    assert state.state == state_before
+    assert state.attributes["media_title"] == "A film"
+    assert state.attributes["media_position"] == 100
+    updated = state.attributes["media_position_updated_at"].timestamp()
+    assert abs(time.time() - 20 - updated) <= 2
+    assert state.attributes["supported_features"] == CONTROLS | Feature.NEXT_TRACK
+
+
+async def test_asked_what_is_playing(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, web: Any, settle: Settle
+) -> None:
+    """What the TV answers counts like a message. Only that part can be wrong."""
+    coordinator = (await set_up()).runtime_data.coordinator
+    await tv.play(web, "paused", title="A film")
+    hours = 0
+
+    async def _ask(answer: Any) -> State:
+        """Ask after a long silence."""
+        nonlocal hours
+        hours += 1
+        tv.now_playing = answer
+        tv.speak = not tv.speak
+        now = hass.loop.time() + hours * 3600
+        with patch.object(hass.loop, "time", return_value=now):
+            await coordinator.async_refresh()
+        await settle()
+        # The rest of the answer always counts.
+        assert coordinator.data.speak is tv.speak
+        state = hass.states.get(PLAYER)
+        assert state
+        return state
+
+    # An app that doesn't say it, or says something without a meaning.
+    for unusable in (None, "paused", [], {}, {"state": "dancing"}, {"state": None}):
+        assert (await _ask(unusable)).state == "paused"
+    assert (await _ask({"state": "playing", "title": 5})).state == "playing"
+    # Not cleared, although no message came for longer than three minutes.
+    now = await _ask({"state": "playing", "title": "Another film"})
+    assert (now.state, now.attributes["media_title"]) == ("playing", "Another film")
+    assert (await _ask({"state": "idle"})).state == "idle"
+    # A TV that plays has to repeat it, when it doesn't say it in the answer.
+    await tv.play(web, "playing", title="A film")
+    assert (await _ask(None)).state == "idle"
+
+
+async def test_message_while_asking(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, web: Any, settle: Settle
+) -> None:
+    """A message that comes during the question is newer than the answer."""
+    entry = await set_up()
+    coordinator = entry.runtime_data.coordinator
+    ask = coordinator.client.async_hello
+
+    async def _slow_hello() -> Any:
+        hello = await ask()
+        await tv.play(web, "paused", title="Newer")
+        return hello
+
+    now = hass.loop.time() + 3600
+    with (
+        patch.object(coordinator.client, "async_hello", _slow_hello),
+        patch.object(hass.loop, "time", return_value=now),
+    ):
+        await coordinator.async_refresh()
+    await settle()
+    state = hass.states.get(PLAYER)
+    assert state
+    assert (state.state, state.attributes["media_title"]) == ("paused", "Newer")
 
 
 async def test_controls(
@@ -213,7 +390,8 @@ async def test_no_answer_for_a_moment(
         assert state
         return state.state
 
-    # The TV repeats what is playing. Without that it has stopped.
+    # An older app doesn't say it when it is asked, but repeats what is playing.
+    tv.now_playing = None
     await tv.play(web, "playing", title="A film")
     assert await _go_away_and_come_back(1) == "playing"
     assert await _go_away_and_come_back(5) == "idle"

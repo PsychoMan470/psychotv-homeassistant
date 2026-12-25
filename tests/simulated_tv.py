@@ -5,6 +5,7 @@ integration must not be repeated here, or the tests would not see it.
 """
 
 import base64
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
 import hmac
@@ -134,6 +135,8 @@ class SimulatedTv:
     chips: dict[str, dict[str, str]] = field(default_factory=dict)
     panel: dict[str, Any] | None = None
     playing: bool = False
+    # What the TV says is playing when it is asked. None: an app that doesn't say it.
+    now_playing: Any = field(default_factory=lambda: {"state": "idle"})
     art: bytes | None = None
 
     # Everything that was accepted: (path, body).
@@ -143,6 +146,7 @@ class SimulatedTv:
     # For misbehaving on purpose.
     forge_answers: bool = False
     replace_id: str | None = None
+    refuse: Callable[[str, Any], bool] | None = None
 
     port: int = 0
     _runner: web.AppRunner | None = None
@@ -181,6 +185,7 @@ class SimulatedTv:
         self.chips.clear()
         self.panel = None
         self.playing = False
+        self.now_playing = {"state": "idle"}
 
     def forget(self) -> None:
         """Forget the connection."""
@@ -342,6 +347,7 @@ class SimulatedTv:
             return refusal
         try:
             message = json.loads(body) if body else None
+            need(not (self.refuse and self.refuse(target, message)))
             status, answer = self._act(request.method, target, message)
         except BadBody, ValueError, KeyError, TypeError:
             status, answer = 400, {"error": "body"}
@@ -356,7 +362,7 @@ class SimulatedTv:
         ok = (200, {"ok": True})
         match method, target:
             case "GET", "/v1/hello":
-                return 200, {
+                hello = {
                     "v": 1,
                     "id": self.replace_id or self.tv_id,
                     "name": self.name,
@@ -366,6 +372,11 @@ class SimulatedTv:
                     "speak": self.speak,
                     "something_new": 1,
                 }
+                if isinstance(self.now_playing, dict):
+                    hello["playing"] = {**self.now_playing, "clock": self.now}
+                elif self.now_playing is not None:
+                    hello["playing"] = self.now_playing
+                return 200, hello
             case "GET", "/art.jpg":
                 return (404, {"error": "none"}) if self.art is None else (200, self.art)
             case "POST", "/v1/update":
@@ -503,6 +514,8 @@ class SimulatedTv:
     async def play(self, client: Any, state: str = "playing", **values: Any) -> Answer:
         """Say what is playing."""
         self.playing = state != "idle"
+        if self.now_playing is not None:
+            self.now_playing = {"state": state, **values}
         return await self.send(
             client,
             {

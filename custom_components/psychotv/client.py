@@ -92,6 +92,8 @@ class Hello:
     screen_on: bool
     overlay: bool
     speak: bool
+    # What is playing, not checked yet. None from an app that doesn't say it.
+    playing: dict[str, Any] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +214,7 @@ class PsychoTvClient:
         )
         if not is_hex_id(data.get("id")):
             raise CannotConnect("The answer has no id")
+        playing = data.get("playing")
         return Hello(
             tv_id=data["id"],
             name=text(data.get("name"), 60),
@@ -219,6 +222,7 @@ class PsychoTvClient:
             screen_on=data.get("screen_on") is True,
             overlay=data.get("overlay") is not False,
             speak=data.get("speak") is True,
+            playing=playing if isinstance(playing, dict) else None,
         )
 
     async def _async_signed(
@@ -226,7 +230,8 @@ class PsychoTvClient:
     ) -> _Answer:
         """Send the request once and check the signature of the answer."""
         nonce = secrets.token_hex(16)
-        now = int(time.time()) + self._clock_difference
+        # A TV refuses a time below 0 like a wrong signature, not like a wrong time.
+        now = max(0, int(time.time()) + self._clock_difference)
         answer = await _async_send(
             self._session,
             self._host,

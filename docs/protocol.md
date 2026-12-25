@@ -85,7 +85,7 @@ Answers to a request with a correct signature are signed too, whatever their sta
 The receiver checks, in this order, and compares signatures in constant time:
 1. Headers missing or malformed, or a wrong signature: `401`, **not** signed. Nothing else is said and nothing in the body is used.
 2. Time more than 300 seconds from its own clock: `401` signed, body `{"error": "time"}`. `X-PsychoTV-Time` holds its own time.
-3. Nonce already seen in the last 600 seconds: `401` signed, body `{"error": "repeat"}`.
+3. Nonce already seen in the last 600 seconds: `401` signed, body `{"error": "repeat"}`. A nonce is also remembered when the time was refused, and until 600 seconds after the later of its arrival and the time in the message, on the receiver's clock: otherwise a refused message could fit once that clock was corrected or caught up.
 
 A sender that gets a correctly signed `time` error may remember the difference between the clocks and try **once** more with a new nonce. The clock of a TV can be wrong after a power cut.
 
@@ -97,7 +97,7 @@ A sender may use the content of an answer only when its signature is correct. An
 
 All signed. `200 {"ok": true}` unless stated otherwise. Bad body: `400 {"error": "body"}`. Unknown path: `404 {"error": "path"}`.
 
-- **`GET /v1/hello`**: `{"v": 1, "id": "...", "name": "...", "app_version": "1.6.0", "screen_on": true, "overlay": true, "speak": false}`. `screen_on`: the TV is in use, not in standby. `overlay`: it may draw cards over other apps. `speak`: reading aloud is turned on.
+- **`GET /v1/hello`**: `{"v": 1, "id": "...", "name": "...", "app_version": "1.6.0", "screen_on": true, "overlay": true, "speak": false, "playing": {"state": "idle"}}`. `screen_on`: the TV is in use, not in standby. `overlay`: it may draw cards over other apps. `speak`: reading aloud is turned on. `playing`: what is playing now, with the fields of the `playing` message below except `type` and `screen_on`, `clock` made for this answer; `{"state": "idle"}` when nothing plays. HA uses it as if that message had arrived, so it knows what is playing after a restart. When `playing` is missing (an older app), HA keeps what it knew.
 - **`POST /v1/update`** with `{"ha_name", "ha_url"}` (rules as in `finish`): HA's name or address changed. The TV uses the new one from now on. HA sends it when what it told the TV last is no longer right.
 - **`POST /v1/unpair`** with `{}`: HA removed the TV. The TV answers, then forgets the key.
 - **`POST /notify`**: a card over any app. `{"title", "message", "image": "http(s)://...", "duration": 10, "speak": true or "text", "actions": [{"id", "label"}]}`. Title or message is needed. At most 120 / 500 characters, 3 to 120 seconds, two actions (id 32, label 24 characters). The picture is fetched by the TV from its address, without a signature, 8 MB at most. `503 {"error": "overlay"}` when the TV may not draw over other apps.

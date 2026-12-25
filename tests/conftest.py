@@ -1,9 +1,11 @@
 """Fixtures for the Psycho TV tests."""
 
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+import socket
 from typing import Any
 from unittest.mock import patch
 
+import aiohappyeyeballs
 from aiohttp.test_utils import TestClient
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
@@ -44,6 +46,30 @@ async def tv(hass: HomeAssistant, socket_enabled: None) -> AsyncGenerator[Simula
     with patch("custom_components.psychotv.const.PORT", simulated.port):
         yield simulated
         await simulated.stop()
+
+
+@pytest.fixture
+def routes() -> Generator[dict[str, int | None]]:
+    """Return which example addresses lead to a server on this machine.
+
+    The value is its port, None keeps the port that was asked for. All other addresses
+    don't answer, and don't take time.
+    """
+    known: dict[str, int | None] = {}
+    connect = aiohappyeyeballs.start_connection
+
+    async def _connect(addr_infos: Any, **options: Any) -> Any:
+        host, port = addr_infos[0][4][:2]
+        if host != "127.0.0.1":
+            if host not in known:
+                raise OSError("No route")
+            port = known[host] or port
+        family = socket.AF_INET
+        where = (family, socket.SOCK_STREAM, 0, "", ("127.0.0.1", port))
+        return await connect([where], **options)
+
+    with patch("aiohttp.connector.aiohappyeyeballs.start_connection", _connect):
+        yield known
 
 
 @pytest.fixture
