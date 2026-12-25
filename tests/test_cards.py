@@ -149,6 +149,19 @@ async def test_empty_card(tv: SimulatedTv, notify: Notify) -> None:
         "http://0.0.0.0/a.jpg",
         "http://LOCALHOST/a.jpg",
         "http://a.localhost./a.jpg",
+        "http://127.0.0.1./a.jpg",
+        "http://[::ffff:127.0.0.1]/a.jpg",
+        "http://127.1/a.jpg",
+        "http://2130706433/a.jpg",
+        "http://0x7f.0.0.1/a.jpg",
+        "http://0177.0.0.1/a.jpg",
+        "http://%31%32%37.0.0.1/a.jpg",
+        "/local/../api/a.jpg",
+        "/local/a/%2e%2E/../a.jpg",
+        "/local/%252e%252e/a.jpg",
+        "/local/..%2fa.jpg",
+        "/local/..\\a.jpg",
+        "/local/%2e%2e",
         "http://192.0.2.2/" + "a" * 2000,
     ],
 )
@@ -161,8 +174,9 @@ async def test_picture_addresses_that_are_refused(
     assert tv.bodies("/notify") == []
 
 
+@pytest.mark.parametrize("host", ["192.0.2.20", "192.0.2.20.", "[::ffff:192.0.2.20]"])
 async def test_picture_on_the_tv_itself(
-    hass: HomeAssistant, tv: SimulatedTv, notify: Notify
+    hass: HomeAssistant, tv: SimulatedTv, notify: Notify, host: str
 ) -> None:
     """The TV is not sent to its own server by its address on the network either."""
     (entry,) = hass.config_entries.async_entries("psychotv")
@@ -170,7 +184,7 @@ async def test_picture_on_the_tv_itself(
         entry, data={**entry.data, "host": "192.0.2.20"}
     )
     with pytest.raises(ServiceValidationError, match="address of the picture"):
-        await notify(message="x", image="http://192.0.2.20:8765/v1/hello")
+        await notify(message="x", image=f"http://{host}:8765/v1/hello")
 
 
 async def test_local_picture(
@@ -178,7 +192,11 @@ async def test_local_picture(
 ) -> None:
     """Pictures in the www folder can be given by their path."""
     await notify(message="x", image="/local/door.png")
-    assert tv.bodies("/notify")[0]["image"] == f"{HA_URL}/local/door.png"
+    await notify(message="x", image="/local/a..b/door%20..png?v=../2")
+    assert [card["image"] for card in tv.bodies("/notify")] == [
+        f"{HA_URL}/local/door.png",
+        f"{HA_URL}/local/a..b/door%20..png?v=../2",
+    ]
     with (
         patch(
             "custom_components.psychotv.helpers.get_url",
@@ -275,6 +293,40 @@ async def test_pictures_that_can_not_be_used(
         await notify(message="x", image_entity="camera.door")
     assert tv.bodies("/notify") == [{"title": "", "message": "x", "duration": 10}]
     assert "The card is shown without its picture" in caplog.text
+
+
+async def test_no_image_entities_at_all(
+    hass: HomeAssistant, tv: SimulatedTv, notify: Notify
+) -> None:
+    """The card is shown, also when nothing in Home Assistant has images."""
+    assert "image" not in hass.config.components
+    await notify(message="x", image_entity="image.map")
+    await notify(message="y", image_entity="camera.door")
+    assert [set(card) for card in tv.bodies("/notify")] == [
+        {"title", "message", "duration"}
+    ] * 2
+
+
+@pytest.mark.parametrize(
+    ("sent", "content_type"),
+    [
+        ("Image/JPEG; charset=utf-8", "image/jpeg"),
+        ("image/JPG", "image/jpeg"),
+        (" image/png ;q=1", "image/png"),
+    ],
+)
+async def test_types_that_are_written_differently(
+    tv: SimulatedTv, notify: Notify, web: Any, sent: str, content_type: str
+) -> None:
+    """Cameras write the type in many ways."""
+    with patch(
+        "homeassistant.components.camera.async_get_image",
+        return_value=Image(sent, JPEG),
+    ):
+        await notify(message="x", image_entity="camera.door")
+    path = tv.bodies("/notify")[0]["image"].removeprefix(HA_URL)
+    async with web.get(path) as response:
+        assert response.headers["Content-Type"] == content_type
 
 
 async def test_user_who_may_not_see_the_camera(

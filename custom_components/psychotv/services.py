@@ -2,9 +2,9 @@
 
 from collections.abc import Callable
 from enum import StrEnum
-from ipaddress import ip_address
 import logging
 from typing import Any
+from urllib.parse import unquote
 
 import probatio
 from yarl import URL
@@ -20,6 +20,7 @@ from homeassistant.exceptions import (
 from homeassistant.helpers import config_validation as cv, service
 from homeassistant.helpers.network import NoURLAvailableError
 
+from .addresses import normal_host, web_host
 from .cards import DEFAULT_DURATION, async_send_card, translated_error
 from .client import PsychoTvError
 from .const import DOMAIN, LEVELS, MAX_CARD_BUTTONS, MAX_CHIPS, MAX_ID, MAX_LABEL
@@ -205,13 +206,24 @@ async def _async_get_picture(
     if not address:
         return None
     if address.startswith(_LOCAL_PATH):
+        usable = _stays_in_local(address)
         address = f"{_base_url(call.hass)}{address}"
-    tv_hosts = {entry.data[CONF_HOST] for entry in entries}
-    if not _is_usable_address(address, tv_hosts):
+    else:
+        usable = True
+    tv_hosts = {normal_host(entry.data[CONF_HOST]) for entry in entries}
+    if not usable or not _is_usable_address(address, tv_hosts):
         raise ServiceValidationError(
             translation_domain=DOMAIN, translation_key="picture_address"
         )
     return address
+
+
+def _stays_in_local(path: str) -> bool:
+    """Check that a path doesn't leave "/local/" again, however it is written."""
+    path = path.partition("?")[0].partition("#")[0]
+    while (decoded := unquote(path)) != path:
+        path = decoded
+    return ".." not in path.replace("\\", "/").split("/")
 
 
 def _is_usable_address(address: str, tv_hosts: set[str]) -> bool:
@@ -220,27 +232,10 @@ def _is_usable_address(address: str, tv_hosts: set[str]) -> bool:
     Only web addresses, and not the TV itself. A name and a password in the address
     would go over the network for everyone to read.
     """
-    if len(address) > _MAX_ADDRESS:
+    if len(address) > _MAX_ADDRESS or (host := web_host(address)) is None:
         return False
-    try:
-        url = URL(address)
-    except ValueError:
-        return False
-    if (
-        url.scheme not in ("http", "https")
-        or not url.host
-        or url.host in tv_hosts
-        or url.user is not None
-        or url.password is not None
-        or url.host.rstrip(".") == "localhost"
-        or url.host.rstrip(".").endswith(".localhost")
-    ):
-        return False
-    try:
-        ip = ip_address(url.host)
-    except ValueError:
-        return True
-    return not (ip.is_loopback or ip.is_unspecified or ip.is_multicast)
+    url = URL(address)
+    return host not in tv_hosts and url.user is None and url.password is None
 
 
 async def _async_check_may_see(call: ServiceCall, entity_id: str) -> None:

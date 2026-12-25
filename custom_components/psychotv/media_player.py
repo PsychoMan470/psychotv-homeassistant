@@ -2,11 +2,8 @@
 
 from datetime import datetime
 import hashlib
-from ipaddress import ip_address
 import logging
 from typing import Any, override
-
-from yarl import URL
 
 from homeassistant.components.media_player import (
     DOMAIN as MEDIA_PLAYER_DOMAIN,
@@ -23,6 +20,7 @@ from .cards import translated_error
 from .client import MAX_ART_BYTES, PsychoTvError
 from .const import CONF_HA_URL, CONF_MEDIA_PLAYER
 from .coordinator import Playing, PsychoTvConfigEntry, PsychoTvCoordinator
+from .covers import async_fetch_cover, is_usable_cover
 from .entity import PsychoTvEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -47,28 +45,6 @@ async def async_setup_entry(
     )
 
 
-def _usable_image(address: str, own_url: str) -> str | None:
-    """Return the address when Home Assistant may fetch it.
-
-    Any app on the TV can choose this address, so the known addresses of Home
-    Assistant's own machine are refused. A name that leads there is not noticed.
-    """
-    try:
-        url = URL(address)
-    except ValueError:
-        return None
-    if url.scheme not in ("http", "https") or not url.host:
-        return None
-    host = url.host.rstrip(".")
-    if host in ("localhost", URL(own_url).host) or host.endswith(".localhost"):
-        return None
-    try:
-        ip = ip_address(host)
-    except ValueError:
-        return address
-    return None if ip.is_loopback or ip.is_unspecified or ip.is_link_local else address
-
-
 class PsychoTvMediaPlayer(PsychoTvEntity, MediaPlayerEntity):
     """Shows and controls what is playing."""
 
@@ -86,12 +62,19 @@ class PsychoTvMediaPlayer(PsychoTvEntity, MediaPlayerEntity):
         """
         super().__init__(coordinator, None)
         self._power_player = power_player
-        self._art: tuple[str, bytes] | None = None
+        # The last cover: its name or address, the picture and the type.
+        self._art: tuple[str, bytes, str] | None = None
 
     @property
     def _playing(self) -> Playing:
         """Return what is playing."""
         return self.coordinator.data.playing
+
+    @property
+    def _own_url(self) -> str:
+        """Return the address of Home Assistant that the TV knows."""
+        url: str = self.coordinator.config_entry.data[CONF_HA_URL]
+        return url
 
     @property
     @override
@@ -104,7 +87,8 @@ class PsychoTvMediaPlayer(PsychoTvEntity, MediaPlayerEntity):
     @override
     def state(self) -> MediaPlayerState:
         """Return the state."""
-        if not self.coordinator.data.screen_on:
+        # None: it didn't say. Then what is playing is all there is to go by.
+        if self.coordinator.data.screen_on is False:
             return MediaPlayerState.OFF
         return MediaPlayerState(self._playing.state)
 
@@ -185,9 +169,8 @@ class PsychoTvMediaPlayer(PsychoTvEntity, MediaPlayerEntity):
     @override
     def media_image_url(self) -> str | None:
         """Return the address of the cover, when it is not on the TV."""
-        return _usable_image(
-            self._playing.image, self.coordinator.config_entry.data[CONF_HA_URL]
-        )
+        image = self._playing.image
+        return image if is_usable_cover(image, self._own_url) else None
 
     @property
     @override
@@ -200,11 +183,11 @@ class PsychoTvMediaPlayer(PsychoTvEntity, MediaPlayerEntity):
 
     @override
     async def async_get_media_image(self) -> tuple[bytes | None, str | None]:
-        """Return the cover, from the TV when it is there."""
+        """Return the cover, from the TV when it is there. Each is fetched once."""
         image = self._playing.image
-        if not image.startswith(_LOCAL_ART):
-            return await super().async_get_media_image()
-        if self._art is None or self._art[0] != image:
+        if self._art and self._art[0] == image:
+            return self._art[1:]
+        if image.startswith(_LOCAL_ART):
             try:
                 content = await self.coordinator.async_send(
                     "GET", "/art.jpg", limit=MAX_ART_BYTES
@@ -212,8 +195,13 @@ class PsychoTvMediaPlayer(PsychoTvEntity, MediaPlayerEntity):
             except PsychoTvError as err:
                 _LOGGER.debug("No cover: %s", err)
                 return None, None
-            self._art = (image, content)
-        return self._art[1], "image/jpeg"
+            cover = (content, "image/jpeg")
+        elif fetched := await async_fetch_cover(self.hass, image, self._own_url):
+            cover = fetched
+        else:
+            return None, None
+        self._art = (image, *cover)
+        return cover
 
     @override
     async def async_turn_off(self) -> None:

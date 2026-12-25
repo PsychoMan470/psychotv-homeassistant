@@ -44,6 +44,14 @@ class _Picture:
 _PICTURES: HassKey[dict[str, _Picture]] = HassKey(f"{DOMAIN}_pictures")
 
 
+def picture_type(value: str | None) -> str | None:
+    """Return the type of a picture that can be shown, or None for anything else."""
+    content_type = (value or "").partition(";")[0].strip().lower()
+    if content_type == _WRONG_JPEG:
+        return "image/jpeg"
+    return content_type if content_type in _TYPES else None
+
+
 @callback
 def async_setup_pictures(hass: HomeAssistant) -> None:
     """Let the TV fetch the pictures."""
@@ -57,11 +65,18 @@ async def async_add_picture(hass: HomeAssistant, entity_id: str) -> str:
         snapshot = await camera.async_get_image(hass, entity_id)
         content, content_type = snapshot.content, snapshot.content_type
     else:
-        picture = await image.async_get_image(hass, entity_id)
+        try:
+            picture = await image.async_get_image(hass, entity_id)
+        except KeyError as err:
+            # Home Assistant has no image entities at all.
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="picture_not_usable",
+                translation_placeholders={"entity": entity_id},
+            ) from err
         content, content_type = picture.content, picture.content_type
-    if content_type == _WRONG_JPEG:
-        content_type = "image/jpeg"
-    if content_type not in _TYPES or len(content) > MAX_PICTURE_BYTES:
+    usable_type = picture_type(content_type)
+    if usable_type is None or len(content) > MAX_PICTURE_BYTES:
         raise HomeAssistantError(
             translation_domain=DOMAIN,
             translation_key="picture_not_usable",
@@ -75,7 +90,7 @@ async def async_add_picture(hass: HomeAssistant, entity_id: str) -> str:
     while len(pictures) >= _MAX_PICTURES:
         del pictures[next(iter(pictures))]
     token = secrets.token_urlsafe(32)
-    pictures[token] = _Picture(content, content_type, now + _KEEP_SECONDS)
+    pictures[token] = _Picture(content, usable_type, now + _KEEP_SECONDS)
     return PictureView.url.format(token=token)
 
 
