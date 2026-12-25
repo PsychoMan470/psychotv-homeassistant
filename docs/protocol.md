@@ -104,6 +104,7 @@ All signed. `200 {"ok": true}` unless stated otherwise. Bad body: `400 {"error":
 - **`POST /status`**: a chip in the top bar. `{"id", "text", "level": "ok|warn|alert"}`. Empty text removes it. At most 4 chips, 40 characters. Hidden 40 minutes after the last update, so HA repeats it.
 - **`POST /media`**: `{"action": "play|pause|play_pause|stop|next|previous|seek|forward|rewind", "position": 0, "seconds": 10}`. `409 {"error": "nothing playing"}` when nothing plays.
 - **`POST /home`**: the whole Home panel, each time: `{"items": [{"id", "name", "kind": "climate|switch|light|cover|info", "on": true, "text", "level": "ok|warn|alert", "icon"}], "sleep": {"ends_at": 0}, "clock": 1766620800}`. At most 12 items; id 32, name 40, text 80 characters. `icon` is optional: `climate switch light cover info lamp pc tv fan plug door boiler thermometer`. `light` means dimmable; a light that is only on/off is a `switch`. `ends_at`: Unix seconds, 0 = no sleep timer.
+  - An item of kind `switch` may have `"buttons": [{"id": "hibernate", "label": "Hibernate", "confirm": true}]`: 1 or 2, id at most 32 and label at most 16 characters. The TV shows them instead of the switch. `confirm` is optional, default false: the TV asks "Sure?" before it sends the press. The field is only there while the buttons are to be shown: HA sends it while the device is on, and leaves it out when it is off or unavailable. The TV then shows the normal switch, and OK turns the device on. A TV that doesn't know the field shows the switch, so `toggle` always works.
 - **`GET /art.jpg`**: the picture of what is playing (JPEG, signed like any answer), or 404.
 
 ## TV to HA
@@ -116,6 +117,7 @@ All signed. `200 {"ok": true}` unless stated otherwise. Bad body: `400 {"error":
   - `temp` `{"id", "delta": 1}`: degrees
   - `bright` `{"id", "delta": 20}`: percent
   - `cover` `{"id", "move": "open|stop|close"}`
+  - `press` `{"id", "button"}`: a button of an item, by the ids of both. Allowed only for a button that is shown right now, so not when the device is off or unavailable
   - `sleep` `{"minutes": 30}`: 0 turns the timer off
   - `refresh`: send `/home` again
   - `action` `{"id"}`: a button on a card was pressed

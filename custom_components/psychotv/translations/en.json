@@ -111,98 +111,167 @@
         }
       },
       "names": {
-        "title": "Names and icons",
+        "title": "Names, icons and buttons",
         "description": "Optional. Without a name of its own, a device has the same name as in Home Assistant.",
         "sections": {
           "device_1": {
             "name": "{device_1}",
             "data": {
               "name": "Name",
-              "icon": "Icon"
+              "icon": "Icon",
+              "buttons": "Buttons instead of the switch"
+            },
+            "data_description": {
+              "buttons": "While the device is on, the TV shows one or two buttons of your choice. You choose them on the next page."
             }
           },
           "device_2": {
             "name": "{device_2}",
             "data": {
               "name": "Name",
-              "icon": "Icon"
+              "icon": "Icon",
+              "buttons": "Buttons instead of the switch"
+            },
+            "data_description": {
+              "buttons": "While the device is on, the TV shows one or two buttons of your choice. You choose them on the next page."
             }
           },
           "device_3": {
             "name": "{device_3}",
             "data": {
               "name": "Name",
-              "icon": "Icon"
+              "icon": "Icon",
+              "buttons": "Buttons instead of the switch"
+            },
+            "data_description": {
+              "buttons": "While the device is on, the TV shows one or two buttons of your choice. You choose them on the next page."
             }
           },
           "device_4": {
             "name": "{device_4}",
             "data": {
               "name": "Name",
-              "icon": "Icon"
+              "icon": "Icon",
+              "buttons": "Buttons instead of the switch"
+            },
+            "data_description": {
+              "buttons": "While the device is on, the TV shows one or two buttons of your choice. You choose them on the next page."
             }
           },
           "device_5": {
             "name": "{device_5}",
             "data": {
               "name": "Name",
-              "icon": "Icon"
+              "icon": "Icon",
+              "buttons": "Buttons instead of the switch"
+            },
+            "data_description": {
+              "buttons": "While the device is on, the TV shows one or two buttons of your choice. You choose them on the next page."
             }
           },
           "device_6": {
             "name": "{device_6}",
             "data": {
               "name": "Name",
-              "icon": "Icon"
+              "icon": "Icon",
+              "buttons": "Buttons instead of the switch"
+            },
+            "data_description": {
+              "buttons": "While the device is on, the TV shows one or two buttons of your choice. You choose them on the next page."
             }
           },
           "device_7": {
             "name": "{device_7}",
             "data": {
               "name": "Name",
-              "icon": "Icon"
+              "icon": "Icon",
+              "buttons": "Buttons instead of the switch"
+            },
+            "data_description": {
+              "buttons": "While the device is on, the TV shows one or two buttons of your choice. You choose them on the next page."
             }
           },
           "device_8": {
             "name": "{device_8}",
             "data": {
               "name": "Name",
-              "icon": "Icon"
+              "icon": "Icon",
+              "buttons": "Buttons instead of the switch"
+            },
+            "data_description": {
+              "buttons": "While the device is on, the TV shows one or two buttons of your choice. You choose them on the next page."
             }
           },
           "device_9": {
             "name": "{device_9}",
             "data": {
               "name": "Name",
-              "icon": "Icon"
+              "icon": "Icon",
+              "buttons": "Buttons instead of the switch"
+            },
+            "data_description": {
+              "buttons": "While the device is on, the TV shows one or two buttons of your choice. You choose them on the next page."
             }
           },
           "device_10": {
             "name": "{device_10}",
             "data": {
               "name": "Name",
-              "icon": "Icon"
+              "icon": "Icon",
+              "buttons": "Buttons instead of the switch"
+            },
+            "data_description": {
+              "buttons": "While the device is on, the TV shows one or two buttons of your choice. You choose them on the next page."
             }
           },
           "device_11": {
             "name": "{device_11}",
             "data": {
               "name": "Name",
-              "icon": "Icon"
+              "icon": "Icon",
+              "buttons": "Buttons instead of the switch"
+            },
+            "data_description": {
+              "buttons": "While the device is on, the TV shows one or two buttons of your choice. You choose them on the next page."
             }
           },
           "device_12": {
             "name": "{device_12}",
             "data": {
               "name": "Name",
-              "icon": "Icon"
+              "icon": "Icon",
+              "buttons": "Buttons instead of the switch"
+            },
+            "data_description": {
+              "buttons": "While the device is on, the TV shows one or two buttons of your choice. You choose them on the next page."
             }
           }
+        }
+      },
+      "buttons": {
+        "title": "Buttons of {name}",
+        "description": "While {name} is on, the TV shows these buttons instead of the switch. While it is off, the TV shows the switch, which turns it on. Leave a button empty if you don't need it.",
+        "data": {
+          "button_1_label": "Button 1: text",
+          "button_1_entity": "Button 1: what it does",
+          "button_2_label": "Button 2: text",
+          "button_2_entity": "Button 2: what it does",
+          "confirm": "Ask \"Sure?\" first"
+        },
+        "data_description": {
+          "button_1_label": "At most {limit} characters.",
+          "button_1_entity": "A button, script or scene. The TV can run this one, and no other.",
+          "button_2_label": "At most {limit} characters.",
+          "button_2_entity": "A button, script or scene. The TV can run this one, and no other.",
+          "confirm": "The TV asks before it does what a button says."
         }
       }
     },
     "error": {
-      "too_many_devices": "Choose at most 12 devices."
+      "too_many_devices": "Choose at most 12 devices.",
+      "button_label_too_long": "Use at most {limit} characters.",
+      "button_without_entity": "Choose what this button does.",
+      "button_without_label": "Enter the text on this button."
     }
   },
   "selector": {

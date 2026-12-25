@@ -4,6 +4,7 @@ import asyncio
 import logging
 import time
 from typing import Any
+from unittest.mock import patch
 
 from freezegun.api import FrozenDateTimeFactory
 import pytest
@@ -433,6 +434,169 @@ async def test_device_that_fails(
     assert len(calls) == 2
     assert tv.bodies("/home")
     assert "The command toggle from the TV failed" in caplog.text
+
+
+def pc(entity_id: str) -> dict[str, Any]:
+    """Return a device with one button that runs this entity."""
+    return {
+        "id": "pc",
+        "entity_id": "switch.office_pc",
+        "buttons": [
+            {
+                "id": "button_2",
+                "label": "Shut down",
+                "entity_id": entity_id,
+                "confirm": True,
+            }
+        ],
+    }
+
+
+PRESS_SERVICES = (
+    "button.press",
+    "input_button.press",
+    "scene.turn_on",
+    "script.turn_on",
+)
+
+
+@pytest.fixture
+def presses(hass: HomeAssistant) -> list[ServiceCall]:
+    """Catch everything a button can run, and turning the device on or off."""
+    calls: list[ServiceCall] = []
+    for name in (*PRESS_SERVICES, "switch.toggle"):
+        hass.services.async_register(*name.split("."), calls.append)
+    return calls
+
+
+@pytest.mark.parametrize("state", ["unknown", "2026-12-25T10:00:00+00:00", "off"])
+@pytest.mark.parametrize("service", PRESS_SERVICES)
+async def test_press(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    web: Any,
+    presses: list[ServiceCall],
+    service: str,
+    state: str,
+) -> None:
+    """A press runs what was chosen, also when that never ran before."""
+    entity_id = f"{service.split('.', maxsplit=1)[0]}.shut_down"
+    hass.states.async_set("switch.office_pc", "on")
+    hass.states.async_set(entity_id, state)
+    await set_up(pc(entity_id))
+    tv.received.clear()
+    reply = await tv.command(web, "press", id="pc", button="button_2")
+    assert (reply.status, reply.body, reply.signed) == (200, {"ok": True}, True)
+    await settle()
+    (call,) = presses
+    assert f"{call.domain}.{call.service}" == service
+    assert call.data["entity_id"] in (entity_id, [entity_id])
+    assert len(call.data) == 1
+    assert tv.bodies("/home") == []
+
+
+@pytest.mark.parametrize(
+    ("state", "values"),
+    [
+        ("off", {"id": "pc", "button": "button_2"}),
+        ("unavailable", {"id": "pc", "button": "button_2"}),
+        ("unknown", {"id": "pc", "button": "button_2"}),
+        ("on", {"id": "pc", "button": "button_1"}),
+        ("on", {"id": "pc", "button": "button.shut_down"}),
+        ("on", {"id": "pc", "button": ["button_2"]}),
+        ("on", {"id": "pc"}),
+        ("on", {"id": "lamp", "button": "button_2"}),
+        ("on", {"id": "dimmer", "button": "button_2"}),
+        ("on", {"id": "nothing", "button": "button_2"}),
+        ("on", {"button": "button_2"}),
+    ],
+)
+async def test_press_that_is_not_allowed(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    web: Any,
+    presses: list[ServiceCall],
+    state: str,
+    values: dict[str, Any],
+) -> None:
+    """Only a button that is shown right now can be pressed."""
+    hass.states.async_set("switch.office_pc", state)
+    hass.states.async_set("button.shut_down", "unknown")
+    hass.states.async_set("switch.lamp", "on")
+    hass.states.async_set("light.dimmer", "on", {"supported_color_modes": ["hs"]})
+    await set_up(
+        pc("button.shut_down"),
+        ("lamp", "switch.lamp"),
+        {**pc("button.shut_down"), "id": "dimmer", "entity_id": "light.dimmer"},
+    )
+    tv.received.clear()
+    reply = await tv.command(web, "press", **values)
+    assert (reply.status, reply.body, reply.signed) == (200, {"ok": True}, True)
+    await settle()
+    assert presses == []
+    assert len(tv.bodies("/home")) == 1
+
+
+@pytest.mark.parametrize("state", [None, "unavailable"])
+async def test_press_without_its_entity(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    web: Any,
+    presses: list[ServiceCall],
+    caplog: pytest.LogCaptureFixture,
+    state: str | None,
+) -> None:
+    """What a button runs can be deleted. The log says so, and the rest works."""
+    hass.states.async_set("switch.office_pc", "on")
+    if state:
+        hass.states.async_set("script.shut_down", state)
+    await set_up(pc("script.shut_down"))
+    tv.received.clear()
+    await tv.command(web, "press", id="pc", button="button_2")
+    await settle()
+    assert presses == []
+    assert len(tv.bodies("/home")) == 1
+    assert "script.shut_down is unavailable or was removed" in caplog.text
+    await tv.command(web, "toggle", id="pc")
+    await settle()
+    assert [call.service for call in presses] == ["toggle"]
+
+
+async def test_press_that_fails(
+    hass: HomeAssistant,
+    tv: SimulatedTv,
+    set_up: SetUp,
+    settle: Settle,
+    web: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A button that fails or hangs is like a device that does."""
+    hass.states.async_set("switch.office_pc", "on")
+    hass.states.async_set("button.shut_down", "unknown")
+    tries: list[ServiceCall] = []
+
+    async def _press(call: ServiceCall) -> None:
+        tries.append(call)
+        if len(tries) == 1:
+            raise HomeAssistantError("no answer")
+        await asyncio.Event().wait()
+
+    hass.services.async_register("button", "press", _press)
+    await set_up(pc("button.shut_down"))
+    tv.received.clear()
+    with patch("custom_components.psychotv.commands._TIMEOUT", 0.05):
+        for _ in range(2):
+            await tv.command(web, "press", id="pc", button="button_2")
+        await settle()
+    assert len(tries) == 2
+    assert tv.bodies("/home")
+    assert caplog.text.count("The command press from the TV failed") == 2
 
 
 async def test_action(

@@ -437,6 +437,12 @@ class SimulatedTv:
             need(item["kind"] in KINDS and item["level"] in LEVELS)
             need(isinstance(item["on"], bool))
             need(item.get("icon", "lamp") in ICONS)
+            if "buttons" in item:
+                need(item["kind"] == "switch" and item["on"])
+                need(1 <= len(item["buttons"]) <= 2)
+                for button in item["buttons"]:
+                    need(_text(button, "id", 32) and _text(button, "label", 16))
+                    need(isinstance(button.get("confirm", False), bool))
         need(len({item["id"] for item in body["items"]}) == len(body["items"]))
 
     # ------------------------------------------------------------- TV to Home Assistant

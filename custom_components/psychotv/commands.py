@@ -34,21 +34,24 @@ from homeassistant.const import (
     SERVICE_TURN_ON,
     UnitOfTemperature,
 )
-from homeassistant.core import HomeAssistant, State, callback
+from homeassistant.core import HomeAssistant, State, callback, split_entity_id
 from homeassistant.helpers import device_registry as dr
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .client import PsychoTvError
-from .const import DOMAIN, EVENT_ACTION, MAX_ID
+from .const import DOMAIN, EVENT_ACTION, MAX_ID, PRESS_SERVICES
 from .coordinator import PsychoTvConfigEntry, PsychoTvCoordinator
 from .helpers import async_get_texts
 from .panel import (
     HomePanel,
     Kind,
+    PanelButton,
     PanelDevice,
+    can_press,
     device_kind,
     is_available,
     is_temperature_range,
+    shown_buttons,
 )
 from .sleep_timer import SleepTimer
 from .storage import PsychoTvStore
@@ -107,7 +110,7 @@ class CommandRunner:
     def async_handle(self, message: dict[str, Any]) -> None:
         """Do what the TV asks, as far as it is allowed. Returns before it is done."""
         match message.get("cmd"):
-            case "toggle" | "temp" | "bright" | "cover":
+            case "toggle" | "temp" | "bright" | "cover" | "press":
                 self._async_queue(message)
             case "sleep" if (minutes := _number(message.get("minutes"))) is not None:
                 if minutes > 0:
@@ -205,7 +208,28 @@ class CommandRunner:
                     return False
                 await self._async_call(COVER_DOMAIN, _COVER_SERVICES[move], device)
                 return True
+            case "press":
+                for button in shown_buttons(device, state):
+                    if button.id == message.get("button"):
+                        return await self._async_press(button)
         return False
+
+    async def _async_press(self, button: PanelButton) -> bool:
+        """Run what the user chose for a button."""
+        if not can_press(self._hass.states.get(button.entity_id)):
+            _LOGGER.warning(
+                "A button on the TV did nothing: %s is unavailable or was removed",
+                button.entity_id,
+            )
+            return False
+        domain = split_entity_id(button.entity_id)[0]
+        await self._hass.services.async_call(
+            domain,
+            PRESS_SERVICES[domain],
+            {ATTR_ENTITY_ID: button.entity_id},
+            blocking=True,
+        )
+        return True
 
     async def _async_temperature(
         self, device: PanelDevice, state: State, message: dict[str, Any]

@@ -41,8 +41,32 @@ Open **Settings → Devices & services → Psycho TV** and select **Configure** 
 - **Devices:** up to 12, in the order you put them. Once you move devices on the TV itself, the TV keeps its own order. Climate, light, switch, fan, cover and helper switches can be controlled. Sensors and binary sensors are only shown. So is the temperature of a thermostat that keeps it between two values: the TV can turn it on and off, but not change the range.
 - **This TV in Home Assistant:** optional. A media player of another integration that can turn this TV off, for example [Android TV Remote](https://www.home-assistant.io/integrations/androidtv_remote/). The launcher can't turn off a TV by itself, so without it the sleep timer only shows its message, and the media player has no button to turn the TV off.
 - **Names and icons:** on the next page, for each device.
+- **Buttons instead of the switch:** also there, for devices that are only on or off. See below.
 
 Changes are on the TV within seconds.
+
+### Buttons for a device
+
+A device that is only on or off can have one or two buttons of your choice on the TV. They are there **while the device is on, instead of the switch**. While it is off, the TV shows the switch as usual, and that turns it on.
+
+For example a PC, with a switch that wakes it (like [Wake on LAN](https://www.home-assistant.io/integrations/wake_on_lan/)) and shows if it is on:
+
+1. Make sure Home Assistant can hibernate the PC and shut it down, with a button, a script or a scene for each.
+2. Open **Configure** on the TV, and choose the switch of the PC under **Devices**.
+3. On the next page, open the PC and turn on **Buttons instead of the switch**.
+4. On the page after that, fill in the buttons:
+
+| Field | Example |
+| --- | --- |
+| Button 1: text | `Hibernate` |
+| Button 1: what it does | `button.office_pc_hibernate` |
+| Button 2: text | `Shut down` |
+| Button 2: what it does | `script.shut_down_office_pc` |
+| Ask "Sure?" first | On |
+
+The PC now has a switch on the TV while it is off, and the two buttons while it is on. To turn it off from the TV, use the buttons: the switch isn't shown then.
+
+A text has at most 16 characters. The TV can only run what you chose here. To go back to the switch, turn off **Buttons instead of the switch**. This needs a version of the Psycho TV app that knows these buttons; an older one keeps showing the switch.
 
 ## Actions
 
