@@ -22,6 +22,8 @@ HEADER_TIME = "X-PsychoTV-Time"
 MAX_JSON_BYTES = 64 * 1024
 MAX_TIME_DIFFERENCE = 300
 NONCE_MEMORY = 600
+# How often the nonces that are not needed any more are forgotten.
+_CLEAN_SECONDS = 60
 
 CODE_ALPHABET = "acdefhjkmnprtwxy3467"
 
@@ -205,15 +207,19 @@ class NonceMemory:
     def __init__(self, seen: dict[str, float] | None = None) -> None:
         """Start with the nonces that were remembered before."""
         self._forget_at = dict(seen or {})
+        self._cleaned_at: float | None = None
 
     def add(self, nonce: str, message_time: float, now: float) -> bool:
         """Remember a nonce. Returns False when it was seen before."""
-        self._forget_at = {
-            known: forget_at
-            for known, forget_at in self._forget_at.items()
-            if forget_at > now
-        }
-        if nonce in self._forget_at:
+        # Not every time: someone can send many messages that were recorded before.
+        if self._cleaned_at is None or abs(now - self._cleaned_at) >= _CLEAN_SECONDS:
+            self._cleaned_at = now
+            self._forget_at = {
+                known: forget_at
+                for known, forget_at in self._forget_at.items()
+                if forget_at > now
+            }
+        if self._forget_at.get(nonce, now) > now:
             return False
         self._forget_at[nonce] = max(now, message_time) + NONCE_MEMORY
         return True

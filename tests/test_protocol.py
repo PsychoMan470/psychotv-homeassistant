@@ -3,6 +3,7 @@
 import base64
 import json
 from pathlib import Path
+import time
 from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -154,5 +155,24 @@ def test_nonces() -> None:
     assert not memory.add("a", 1000, 1500)
     assert memory.add("b", 1000, 1700)
     assert memory.as_dict() == {"b": 2300}
+    # It can be there a little longer, but works again when it should.
+    assert memory.add("b", 2301, 2301)
+    assert memory.add("c", 2340, 2340)
+    assert memory.add("b", 2901, 2901)
+    memory = protocol.NonceMemory()
     assert memory.add("future", 9000, 1700)
     assert not protocol.NonceMemory(memory.as_dict()).add("future", 9000, 9100)
+
+
+def test_many_old_nonces() -> None:
+    """Forgetting takes no time for each message, and changes nothing."""
+    memory = protocol.NonceMemory({f"{number:032x}": 9000 for number in range(20_000)})
+    started = time.perf_counter()
+    for number in range(20_000):
+        assert memory.add(f"x{number}", 1000, 5000)
+        assert not memory.add(f"x{number}", 1000, 5000)
+    # It took minutes when everything was looked through each time.
+    assert time.perf_counter() - started < 2
+    # A clock that is set back doesn't make anything work again.
+    assert not memory.add("x1", 1000, 1000)
+    assert memory.add("x1", 1000, 5600)
