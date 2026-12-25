@@ -97,6 +97,7 @@ class SleepTimer:
     def async_start(self, minutes: int) -> None:
         """Start the timer, or start it again with another time."""
         minutes = max(1, min(minutes, MAX_SLEEP_MINUTES))
+        self._async_stop()
         self._store.sleep = Sleep(
             deadline=self._hass.loop.time() + minutes * 60,
             minutes=minutes,
@@ -133,8 +134,13 @@ class SleepTimer:
 
     @callback
     def _async_schedule(self) -> None:
-        """Plan the next step: the card, or the end."""
-        self._async_stop()
+        """Plan the next step: the card, or the end.
+
+        The TV can be off by hand already. That goes on counting.
+        """
+        if self._cancel_step:
+            self._cancel_step()
+            self._cancel_step = None
         if (sleep := self._store.sleep) is None:
             return
         left = sleep.deadline - self._hass.loop.time()

@@ -225,6 +225,44 @@ async def test_restart(
     assert len(calls) == 1
 
 
+async def test_turned_off_around_the_card(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, web: Any, later: Any
+) -> None:
+    """The card doesn't start the minute again in which the TV is off by hand."""
+    await set_up(media_player=OTHER)
+    calls = async_mock_service(hass, "media_player", "turn_off")
+    await _set(hass, 2)
+    await later(20)
+    tv.screen_on = False
+    await tv.play(web, "idle")
+    # The moment of the card, which nobody would see.
+    await later(41)
+    assert _state(hass, NUMBER) == "2"
+    await later(20)
+    assert _state(hass, NUMBER) == "0"
+    await later(9)
+    tv.screen_on = True
+    await tv.play(web, "idle")
+    await later(120)
+    assert (calls, tv.bodies("/notify")) == ([], [])
+
+
+async def test_started_again_while_off(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp, web: Any, later: Any
+) -> None:
+    """A timer that is started again gets its own minute."""
+    await set_up(media_player=OTHER)
+    await _set(hass, 30)
+    tv.screen_on = False
+    await tv.play(web, "idle")
+    await later(50)
+    await _set(hass, 60)
+    await later(20)
+    assert _state(hass, NUMBER) == "60"
+    await later(41)
+    assert _state(hass, NUMBER) == "0"
+
+
 async def _reload(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, settle: Settle, seconds: float
 ) -> None:
