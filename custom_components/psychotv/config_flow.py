@@ -205,6 +205,8 @@ class PsychoTvConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=probatio.Schema({probatio.Required(CONF_CODE): str}),
             description_placeholders={"name": self._name},
             errors=errors,
+            # The devices come next.
+            last_step=False,
         )
 
     @override
@@ -230,6 +232,8 @@ class PsychoTvConfigFlow(ConfigFlow, domain=DOMAIN):
                 user_input,
             ),
             errors=errors,
+            # The devices come next.
+            last_step=False,
         )
 
     async def async_step_reauth(
