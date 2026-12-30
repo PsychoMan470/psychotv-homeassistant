@@ -17,6 +17,7 @@ from pytest_homeassistant.common import (
 
 from custom_components.psychotv.client import CannotConnect, NotPaired
 from custom_components.psychotv.coordinator import Playing
+from custom_components.psychotv.panel import PanelDevice
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
@@ -981,3 +982,46 @@ async def test_address_the_tv_refuses(
             await entry.runtime_data.coordinator.async_tell_address()
     assert tv.answers[asked:] == [400]
     assert entry.data["ha_url"] == "http://192.0.2.10:8123"
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"id": "a", "entity_id": "switch.a"},
+        {"id": "a", "entity_id": "switch.a", "name": "Desk", "icon": "pc"},
+        {
+            "id": "a",
+            "entity_id": "switch.a",
+            "name": "",
+            "icon": "auto",
+            "buttons": [
+                {
+                    "id": "button_1",
+                    "label": "Sleep",
+                    "entity_id": "button.sleep",
+                    "confirm": False,
+                }
+            ],
+        },
+    ],
+)
+def test_stored_by_a_newer_version(stored: dict[str, Any]) -> None:
+    """Fields a newer version added are ignored, the others are read as they are."""
+    newer = {**stored, "added_later": 1}
+    if "buttons" in stored:
+        newer["buttons"] = [{**one, "added_later": 1} for one in stored["buttons"]]
+    device = PanelDevice.from_dict(newer)
+    assert device == PanelDevice.from_dict(stored)
+    assert device.as_dict() == {"name": "", "icon": "auto", **stored}
+
+
+async def test_options_of_a_newer_version(
+    hass: HomeAssistant, tv: SimulatedTv, set_up: SetUp
+) -> None:
+    """The entry still sets up after going back to an older version."""
+    hass.states.async_set("switch.office_pc", "on")
+    buttons = [{**button, "added_later": 1} for button in PC["buttons"]]
+    entry = await set_up({**PC, "buttons": buttons, "added_later": 1})
+    assert entry.state is ConfigEntryState.LOADED
+    assert tv.panel
+    assert len(tv.panel["items"][0]["buttons"]) == 2

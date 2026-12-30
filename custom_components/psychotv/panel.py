@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from enum import StrEnum
 import hashlib
@@ -99,6 +99,12 @@ class Kind(StrEnum):
     SWITCH = "switch"
 
 
+def _known(cls: type, stored: Mapping[str, Any]) -> dict[str, Any]:
+    """Return what is stored without the fields a newer version added."""
+    names = {field.name for field in fields(cls)}
+    return {key: value for key, value in stored.items() if key in names}
+
+
 @dataclass(frozen=True, slots=True)
 class PanelButton:
     """A button that a device has on the TV while it is on."""
@@ -125,11 +131,12 @@ class PanelDevice:
 
     @classmethod
     def from_dict(cls, stored: Mapping[str, Any]) -> Self:
-        """Return a device that was stored, also by a version without buttons."""
+        """Return a device that was stored, also by an older or a newer version."""
         buttons = tuple(
-            PanelButton(**button) for button in stored.get(CONF_BUTTONS, [])
+            PanelButton(**_known(PanelButton, button))
+            for button in stored.get(CONF_BUTTONS, [])
         )
-        return cls(**{**stored, CONF_BUTTONS: buttons})
+        return cls(**{**_known(cls, stored), CONF_BUTTONS: buttons})
 
     def as_dict(self) -> dict[str, Any]:
         """Return the device as it is stored."""
