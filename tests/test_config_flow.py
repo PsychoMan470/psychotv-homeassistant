@@ -84,6 +84,7 @@ async def test_by_address(hass: HomeAssistant, tv: SimulatedTv, settle: Settle) 
     flow = await start(hass)
     assert flow["type"] is FlowResultType.FORM
     assert flow["errors"] == {}
+    assert flow["last_step"] is False
 
     result = await answer(
         hass, flow, host=f"http://{HOST}/", code=f"{code[:3].upper()}-{code[3:]}"
@@ -117,7 +118,7 @@ async def test_discovered(hass: HomeAssistant, tv: SimulatedTv, settle: Settle) 
     tv.name = "TV [click](http://x) <b>"
     code = tv.open_pairing()
     flow = await start(hass, SOURCE_ZEROCONF, announcement(tv))
-    assert flow["step_id"] == "pair"
+    assert (flow["step_id"], flow["last_step"]) == ("pair", False)
     assert flow["description_placeholders"] == {"name": "TV click http x b"}
     assert tv.answers == []
 
